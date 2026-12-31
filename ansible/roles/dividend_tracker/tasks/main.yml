@@ -1,5 +1,5 @@
-# What Dividend Tracker needs from the server: accounts, a database, a nightly backup, its web
-# address and its space in k3s. The website itself isn't here: its own repository has that.
+# What Dividend Tracker needs from the server: accounts, a database, a nightly backup, a daily
+# price fetch, its web address, and its space in k3s with its secrets. The website itself isn't here: its own repository has that.
 
 # --- Accounts. Postgres recognizes each by its number, also from a container ---
 
@@ -35,7 +35,7 @@
   register: dividend_tracker_database
   changed_when: "'CREATE' in dividend_tracker_database.stdout" # psql prints it only when it made something
 
-# --- The nightly backup ---
+# --- The nightly backup and the daily price fetch ---
 
 - name: Create the project's folders
   ansible.builtin.file:
@@ -59,7 +59,7 @@
     group: root
     mode: "0755"
 
-- name: Install the backup's service and its timer
+- name: Install the two services and their timers
   ansible.builtin.copy:
     src: "{{ item }}"
     dest: /etc/systemd/system/{{ item }}
@@ -69,13 +69,18 @@
   loop:
     - dividend-tracker-backup.service
     - dividend-tracker-backup.timer
+    - dividend-tracker-refresh.service
+    - dividend-tracker-refresh.timer
 
-- name: Start the nightly backup's timer
+- name: Start both timers
   ansible.builtin.systemd_service:
-    name: dividend-tracker-backup.timer
+    name: "{{ item }}"
     state: started
     enabled: true
     daemon_reload: true
+  loop:
+    - dividend-tracker-backup.timer
+    - dividend-tracker-refresh.timer
 
 # --- The web address and the space in k3s ---
 
@@ -95,3 +100,38 @@
     owner: root
     group: root
     mode: "0600"
+
+- name: Wait until k3s has made it
+  ansible.builtin.command: k3s kubectl get namespace dividend-tracker
+  register: dividend_tracker_namespace
+  until: dividend_tracker_namespace.rc == 0
+  retries: 60
+  delay: 2 # seconds
+  changed_when: false # it only looks
+
+# --- The secrets. They're in files on the server, and never in this repository ---
+
+- name: Let only root read the secrets
+  ansible.builtin.file:
+    path: /etc/dividend-tracker/{{ item }}
+    state: file
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - web.env
+    - refresh.env
+
+# "create --dry-run" only turns the two files into a Kubernetes Secret, and "apply" saves it if
+# something in it is new. Neither prints a value.
+- name: Copy the secrets into the project's space in k3s
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      k3s kubectl create secret generic website-settings --namespace dividend-tracker \
+        --from-env-file=/etc/dividend-tracker/web.env --from-env-file=/etc/dividend-tracker/refresh.env \
+        --dry-run=client --output yaml | k3s kubectl apply --filename -
+    executable: /bin/bash
+  register: dividend_tracker_secret
+  changed_when: "'unchanged' not in dividend_tracker_secret.stdout"
+  notify: Use Dividend Tracker's new settings

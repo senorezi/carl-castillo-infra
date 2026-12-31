@@ -69,8 +69,18 @@ Its role prepares the server. The website's own files for k3s will be in [its re
 | Backup | Every night at 3:40 AM Eastern, newest 7 kept, on the same server. The website can't open them |
 | Web address | Caddy sends `dividends.carlcastillo.dev` to port 30011, and refuses visitors who try to start the daily price fetch |
 | Space in k3s | The namespace `dividend-tracker`, which may use the account numbers 3011 and 3012 |
+| Secrets | Copied from the server's files into k3s, where the website gets them. A changed one restarts the website |
+| Daily price fetch | At 7:00 AM Eastern, a timer asks the website to fetch new prices |
 
-Still missing: its secrets (the sign-in and price keys) in k3s, and the timer for the daily price fetch.
+**The secrets are never in this repository.** They're in two files on the server that only root can read, in the same format as on the current server, and without quotes around the values:
+
+| File in `/etc/dividend-tracker/` | Must have | May have |
+|---|---|---|
+| `web.env` | `MASSIVE_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `AUTH_ALLOWED_EMAIL`, `SESSION_SECRET` | The site's other settings |
+| `refresh.env` | `DIVIDENDS_REFRESH_SECRET` | `HEALTHCHECK_REFRESH_URL` |
+| `backup.env` | | `HEALTHCHECK_BACKUP_URL` |
+
+Without the ones it must have, the playbook stops before it changes anything. To change a secret, edit the file and run the playbook.
 
 ## Account numbers
 
@@ -88,7 +98,7 @@ An account's number can't change once it's in use, because files and Kubernetes 
 On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
 
 1. checks the playbook with `ansible-lint`;
-2. runs the playbook, which must stop at once without a certificate, and work with one;
+2. runs the playbook, which must stop at once without a certificate or the secrets, and work with made-up ones;
 3. runs it again. The second run must change nothing, which shows that it's safe to repeat;
 4. logs in as `deploy` over SSH and uses `sudo`, then checks the SSH settings, the firewall and the swap file;
 5. checks that Postgres runs, has no network port, and refuses an account that pretends to be another;
@@ -97,7 +107,8 @@ On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
 8. runs Past Discounts' scraper and website in k3s with Postgres and no passwords. The website must be able to read the public database, and must not be able to open the private one, pretend to be the scraper, or change anything;
 9. tries 12 pods that break the rule on account numbers. Each must be refused, for the right reason;
 10. runs Dividend Tracker's image in its own space, visits it through Caddy, and tries what each of its accounts can do in Postgres;
-11. makes a backup of Dividend Tracker's database and restores it.
+11. changes a secret and runs the playbook again: the website must restart with the new one, and the daily price fetch must be accepted with it;
+12. makes a backup of Dividend Tracker's database and restores it.
 
 ## Projects on the server
 

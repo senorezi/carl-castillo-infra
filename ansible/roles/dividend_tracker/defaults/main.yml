@@ -4,3 +4,12 @@ dividend_tracker_accounts:
   - { name: dividends, number: 3011 } # the website
   - { name: dividends-owner, number: 3012 } # owns the tables, and changes them on a deploy
   - { name: dividends-backup, number: 3013 } # the nightly backup, which runs outside k3s
+
+# What the owner's own files on the server must hold before the playbook runs.
+dividend_tracker_settings:
+  - { name: MASSIVE_API_KEY, file: web.env } # for the prices
+  - { name: GOOGLE_CLIENT_ID, file: web.env } # sign-in, with the next three
+  - { name: GOOGLE_CLIENT_SECRET, file: web.env }
+  - { name: AUTH_ALLOWED_EMAIL, file: web.env }
+  - { name: SESSION_SECRET, file: web.env }
+  - { name: DIVIDENDS_REFRESH_SECRET, file: refresh.env } # lets the timer start the price fetch

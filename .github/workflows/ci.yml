@@ -35,19 +35,35 @@ jobs:
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get purge --yes --quiet 'postgresql*'
           sudo rm -rf /etc/postgresql /var/lib/postgresql
-      # The real certificate goes on the server by hand. This one is only for this run.
-      - name: Put a certificate on the machine
+      # The real certificate and secrets go on the server by hand. These are only for this run.
+      - name: Check that the playbook stops without a certificate or the secrets
         run: |
+          stops() { # it must say what's missing, before it changes anything
+            if ansible-playbook --inventory inventories/test.yml site.yml > stopped.txt; then
+              echo "the playbook didn't stop"
+              exit 1
+            fi
+            grep --max-count=1 "$1" stopped.txt
+            grep 'changed=0 ' stopped.txt
+          }
+          stops 'Copy the certificate to /etc/caddy/certs/carlcastillo.dev.pem'
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
             -subj '/CN=carlcastillo.dev' -addext 'subjectAltName=DNS:carlcastillo.dev,DNS:*.carlcastillo.dev' \
             -keyout carlcastillo.dev-key.pem -out carlcastillo.dev.pem 2>/dev/null
-          if ansible-playbook --inventory inventories/test.yml site.yml > without-certificate.txt; then
-            echo "the playbook ran without a certificate"
-            exit 1
-          fi
-          grep --max-count=1 'Copy the certificate to /etc/caddy/certs/carlcastillo.dev.pem' without-certificate.txt
-          grep 'changed=0 ' without-certificate.txt # it must stop before it changes anything
           sudo install -D --mode=600 --target-directory=/etc/caddy/certs carlcastillo.dev.pem carlcastillo.dev-key.pem
+
+          stops 'Set MASSIVE_API_KEY in /etc/dividend-tracker/web.env'
+          sudo mkdir /etc/dividend-tracker
+          sudo tee /etc/dividend-tracker/web.env > /dev/null <<'SETTINGS'
+          # Made up, in the same format as the real file.
+          SITE_URL=https://dividends.carlcastillo.dev
+          MASSIVE_API_KEY=made-up
+          GOOGLE_CLIENT_ID=made-up-client
+          GOOGLE_CLIENT_SECRET=made-up
+          AUTH_ALLOWED_EMAIL=nobody@site.test
+          SESSION_SECRET=made-up-and-at-least-32-characters-long
+          SETTINGS
+          echo 'DIVIDENDS_REFRESH_SECRET=the-first-secret' | sudo tee /etc/dividend-tracker/refresh.env > /dev/null
       - name: Set up the machine
         run: ansible-playbook --inventory inventories/test.yml site.yml
       - name: Run it again, which must change nothing
@@ -247,12 +263,35 @@ jobs:
           status=$(visit --request POST --output /dev/null --write-out '%{http_code}' https://dividends.carlcastillo.dev/api/refresh)
           echo "a visitor who tries to start the daily fetch gets $status"
           test "$status" = 404
-      # Without the key for the prices the fetch fails, and the website must record that.
-      - name: Check that Dividend Tracker can save data
+      - name: Check that the website got the secrets # with them, sign-in is on and sends you to Google
         run: |
-          curl --silent --show-error --request POST --header 'Authorization: Bearer only-for-this-check' \
-            --write-out '\n' http://127.0.0.1:30011/api/refresh
-          cd / && sudo -u dividends psql --tuples-only --no-align dividends \
+          curl --silent --show-error --output /dev/null --write-out '%{redirect_url}\n' \
+            http://127.0.0.1:30011/api/auth/google > sign-in.txt
+          grep --only-matching '^https://accounts.google.com/[^?]*' sign-in.txt
+          grep --only-matching 'client_id=made-up-client' sign-in.txt
+          if sudo -u nobody cat /etc/dividend-tracker/web.env 2>/dev/null; then
+            echo "other accounts can read the secrets"
+            exit 1
+          fi
+      - name: Check that a changed secret reaches the website
+        run: |
+          echo 'DIVIDENDS_REFRESH_SECRET=the-second-secret' | sudo tee /etc/dividend-tracker/refresh.env > /dev/null
+          ansible-playbook --inventory inventories/test.yml site.yml | tee third-run.txt
+          grep --quiet 'changed=2 ' third-run.txt # the copy in k3s, and the website's restart
+          sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
+      # The timer's own job, with the changed secret. The website has no key for the prices here, so
+      # the fetch must fail, and the website must save why. That also shows that it can write.
+      - name: Check the daily price fetch
+        working-directory: /
+        run: |
+          systemctl is-enabled dividend-tracker-refresh.timer
+          systemctl list-timers dividend-tracker-refresh.timer --no-pager
+          if sudo systemctl start dividend-tracker-refresh; then
+            echo "the job must fail when the fetch fails"
+            exit 1
+          fi
+          sudo journalctl --unit dividend-tracker-refresh --output cat --no-pager | grep '"error":"MASSIVE_API_KEY'
+          sudo -u dividends psql --tuples-only --no-align dividends \
             --command='SELECT error FROM refresh_runs WHERE finished_at IS NOT NULL' | grep MASSIVE_API_KEY
       - name: Check what each of its accounts can do # also tries to open Past Discounts' databases
         run: bash ../dividend-tracker/scripts/check-rights.sh
@@ -288,4 +327,4 @@ jobs:
           sudo k3s kubectl describe pods --namespace dividend-tracker || true
           sudo k3s kubectl logs --namespace dividend-tracker job/migrate || true
           sudo k3s kubectl logs --namespace dividend-tracker deployment/website --tail 40 || true
-          sudo journalctl --unit dividend-tracker-backup --no-pager --lines 20
+          sudo journalctl --unit dividend-tracker-backup --unit dividend-tracker-refresh --no-pager --lines 40
