@@ -45,7 +45,7 @@ jobs:
             echo "the playbook ran without a certificate"
             exit 1
           fi
-          grep --max-count=1 'Copy the certificate to' without-certificate.txt
+          grep --max-count=1 'Copy the certificate to /etc/caddy/certs/carlcastillo.dev.pem' without-certificate.txt
           grep 'changed=0 ' without-certificate.txt # it must stop before it changes anything
           sudo install -D --mode=600 --target-directory=/etc/caddy/certs carlcastillo.dev.pem carlcastillo.dev-key.pem
       - name: Set up the machine
