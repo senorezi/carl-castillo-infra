@@ -233,11 +233,11 @@ jobs:
           test "$(sudo k3s kubectl get pods --output jsonpath='{.items[*].status.containerStatuses[*].restartCount}' | tr -d ' 0')" = ''
 
       # Dividend Tracker, with the accounts, database, address and space that the playbook made.
-      - name: Copy Dividend Tracker's repo onto the machine # for its two scripts about rights
+      - name: Copy Dividend Tracker's repo onto the machine # for its Kubernetes files, and the script that checks rights
         uses: actions/checkout@v7
         with:
           repository: senorezi/dividend-tracker
-          ref: 787e0dfd2b7465bc6003c5249f70142812432b87 # the same version as the image in the test
+          ref: 5e1389dc54c80e999494e8b80e4d6542e4e607e3 # the version to test: its files, and the image built from them
           path: dividend-tracker
       - name: Run Dividend Tracker in its own space
         run: |
@@ -245,12 +245,14 @@ jobs:
             --output jsonpath='{.metadata.annotations.carlcastillo\.dev/accounts}')
           echo "account numbers it may use: $accounts"
           test "$accounts" = 3011,3012
-          sudo k3s kubectl apply --filename tests/dividend-tracker.yml
-          sudo k3s kubectl wait --namespace dividend-tracker --for=condition=complete job/migrate --timeout=120s
-          sudo k3s kubectl logs --namespace dividend-tracker job/migrate
-          (cd / && sudo -u dividends-owner psql --quiet --set=ON_ERROR_STOP=1 dividends) \
-            < ../dividend-tracker/scripts/web-grants.sql
+          version=$(git -C ../dividend-tracker rev-parse HEAD) # images are named by their commit
+          sed --in-place "s/newTag: not-set/newTag: $version/" ../dividend-tracker/deploy/k8s/kustomization.yaml
+          sudo k3s kubectl apply --kustomize tests/dividend-tracker
+          sudo k3s kubectl get deployments,cronjobs --namespace dividend-tracker --output wide | grep --only-matching "dividend-tracker-web:$version"
           sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
+          for step in tables rights; do # what ran before the website
+            sudo k3s kubectl logs --namespace dividend-tracker deployment/website --container "$step"
+          done
       - name: Visit Dividend Tracker through Caddy
         run: |
           visit() {
@@ -263,6 +265,35 @@ jobs:
           status=$(visit --request POST --output /dev/null --write-out '%{http_code}' https://dividends.carlcastillo.dev/api/refresh)
           echo "a visitor who tries to start the daily fetch gets $status"
           test "$status" = 404
+      - name: Check that visitors notice nothing when a new version arrives
+        run: |
+          visits() { # asks for the page over and over, and writes down each answer
+            while [ ! -e stop ]; do
+              curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}\n' --cacert carlcastillo.dev.pem \
+                --resolve dividends.carlcastillo.dev:443:127.0.0.1 https://dividends.carlcastillo.dev/api/portfolio || true
+              sleep 0.05
+            done > answers.txt
+          }
+          visits &
+          sudo k3s kubectl rollout restart --namespace dividend-tracker deployment/website
+          sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
+          sleep 8 # until the old copy is gone
+
+          # A broken version: this one can't open its database.
+          sudo k3s kubectl set env --namespace dividend-tracker deployment/website --containers=website \
+            'DIVIDENDS_DATABASE_URL=postgresql:///nothing?host=/run/postgresql&user=dividends'
+          if sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=30s; then
+            echo "the broken version counts as working"
+            exit 1
+          fi
+          sudo k3s kubectl get pods --namespace dividend-tracker
+          sudo k3s kubectl rollout undo --namespace dividend-tracker deployment/website
+          sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
+          touch stop
+          wait
+          echo "how many visits got which answer:"
+          sort answers.txt | uniq --count
+          test "$(sort --unique answers.txt)" = 200
       - name: Check that the website got the secrets # with them, sign-in is on and sends you to Google
         run: |
           curl --silent --show-error --output /dev/null --write-out '%{redirect_url}\n' \
@@ -279,24 +310,24 @@ jobs:
           ansible-playbook --inventory inventories/test.yml site.yml | tee third-run.txt
           grep --quiet 'changed=2 ' third-run.txt # the copy in k3s, and the website's restart
           sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
-      # The timer's own job, with the changed secret. The website has no key for the prices here, so
-      # the fetch must fail, and the website must save why. That also shows that it can write.
+      # The daily job, with the changed secret. The website has no key for the prices here, so the
+      # fetch must fail, and the website must save why. That also shows that it can write.
       # The job starts while the website is off, as after a server restart, so it must wait for it.
       - name: Check the daily price fetch
         working-directory: /
         run: |
-          systemctl is-enabled dividend-tracker-refresh.timer
-          systemctl list-timers dividend-tracker-refresh.timer --no-pager
-          sudo k3s kubectl scale --namespace dividend-tracker deployment/website --replicas=0
-          sudo k3s kubectl wait --namespace dividend-tracker --for=delete pod --selector app=website --timeout=60s
-          (sleep 5; sudo k3s kubectl scale --namespace dividend-tracker deployment/website --replicas=1) &
-          if sudo systemctl start dividend-tracker-refresh; then
-            echo "the job must fail when the fetch fails"
-            exit 1
-          fi
-          sudo journalctl --unit dividend-tracker-refresh --output cat --no-pager | grep '"error":"MASSIVE_API_KEY'
+          kubectl() { sudo k3s kubectl --namespace dividend-tracker "$@"; }
+          kubectl get cronjobs
+          kubectl scale deployment/website --replicas=0
+          kubectl wait --for=delete pod --selector app=website --timeout=60s
+          kubectl create job --from=cronjob/price-fetch try-now
+          kubectl wait --for=jsonpath='{.status.phase}'=Running pod --selector job-name=try-now --timeout=60s
+          sleep 5
+          kubectl scale deployment/website --replicas=1
+          kubectl wait --for=condition=failed job/try-now --timeout=60s
+          kubectl logs job/try-now | grep "502: .*MASSIVE_API_KEY isn't set"
           sudo -u dividends psql --tuples-only --no-align dividends \
-            --command='SELECT error FROM refresh_runs WHERE finished_at IS NOT NULL' | grep MASSIVE_API_KEY
+            --command='SELECT error FROM refresh_runs WHERE finished_at IS NOT NULL' | tee /dev/stderr | grep --count MASSIVE_API_KEY | grep --line-regexp 1
       - name: Check what each of its accounts can do # also tries to open Past Discounts' databases
         run: bash ../dividend-tracker/scripts/check-rights.sh
       - name: Check that a backup can be restored
@@ -329,6 +360,5 @@ jobs:
           sudo k3s kubectl get events || true
           sudo k3s kubectl logs deployment/website-with-data --tail 40 || true
           sudo k3s kubectl describe pods --namespace dividend-tracker || true
-          sudo k3s kubectl logs --namespace dividend-tracker job/migrate || true
-          sudo k3s kubectl logs --namespace dividend-tracker deployment/website --tail 40 || true
-          sudo journalctl --unit dividend-tracker-backup --unit dividend-tracker-refresh --no-pager --lines 40
+          sudo k3s kubectl logs --namespace dividend-tracker deployment/website --all-containers --tail 40 || true
+          sudo journalctl --unit dividend-tracker-backup --no-pager --lines 40
