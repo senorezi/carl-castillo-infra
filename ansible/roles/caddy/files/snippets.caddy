@@ -1,0 +1,27 @@
+# Pieces every site file imports, so all sites behave the same.
+# Installed to /etc/caddy/snippets.caddy by carl-castillo-infra.
+
+# Usage: import security_headers
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+		-Server
+		-X-Powered-By
+	}
+}
+
+# Usage: import access_log NAME   (writes /var/log/caddy/NAME.log)
+# A new file every day (or at 50 MB), deleted 7 days later: the sites' privacy pages say so.
+(access_log) {
+	log {
+		output file /var/log/caddy/{args[0]}.log {
+			roll_size 50MiB
+			roll_interval 24h
+			roll_keep_for 168h
+		}
+	}
+}

@@ -2,7 +2,7 @@
 
 The code that will build the server behind [carlcastillo.dev](https://carlcastillo.dev) and its projects, using Ansible.
 
-**It doesn't manage the server yet.** So far it has the server's base and Postgres, which are tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
+**It doesn't manage the server yet.** So far it has the server's base, Postgres and Caddy, which are tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
 
 ## Folders
 
@@ -11,6 +11,7 @@ The code that will build the server behind [carlcastillo.dev](https://carlcastil
 | `ansible/` | `site.yml` lists the roles the server gets. `inventories/` says which machine to set up, and its settings. |
 | `ansible/roles/base/` | What every server needs before any project |
 | `ansible/roles/postgres/` | The database server that the projects share |
+| `ansible/roles/caddy/` | The web server that passes visitors to each site |
 | `.github/workflows/` | The checks that run on every push |
 
 ## The base
@@ -30,6 +31,18 @@ The code that will build the server behind [carlcastillo.dev](https://carlcastil
 
 Postgres 18, from Ubuntu's own packages. It has no network port and no passwords: a program on the server connects through a local socket, and Postgres recognizes the account that runs it. Each project's databases and accounts aren't here yet.
 
+## Caddy
+
+Visitors reach Cloudflare, Cloudflare reaches Caddy over HTTPS, and Caddy passes each one to the right site.
+
+- The firewall opens ports 80 and 443 only to Cloudflare's addresses, so nobody can go around it. A script refreshes the list every week.
+- Every site gets the same security headers and daily visitor logs, which are deleted after 7 days.
+- If new settings are wrong, the playbook stops before Caddy reloads, and the sites keep running.
+- Certificates aren't in this repository. They go in `/etc/caddy/certs/` on the server.
+- Caddy comes from its own package repository, so the daily security updates don't include it.
+
+There are no sites here yet. Each comes with its project.
+
 ## How it's tested
 
 On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
@@ -38,7 +51,8 @@ On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
 2. runs the playbook;
 3. runs it again. The second run must change nothing, which shows that it's safe to repeat;
 4. logs in as `deploy` over SSH and uses `sudo`, then checks the SSH settings, the firewall and the swap file;
-5. checks that Postgres runs, has no network port, and refuses an account that pretends to be another.
+5. checks that Postgres runs, has no network port, and refuses an account that pretends to be another;
+6. visits a small test site through Caddy over HTTPS, and checks that only Cloudflare's addresses can reach the web ports.
 
 ## Projects on the server
 

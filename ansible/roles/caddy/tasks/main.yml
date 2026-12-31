@@ -1,0 +1,102 @@
+# The web server: takes visitors from Cloudflare and passes them to the right site.
+# Each site's own file comes later, with its project.
+
+- name: Install what the next steps need
+  ansible.builtin.apt:
+    name:
+      - curl # for cloudflare-ips.sh
+      - python3-debian # for the next task
+    state: present
+
+- name: Add Caddy's own package repository # Ubuntu's Caddy is older
+  ansible.builtin.deb822_repository:
+    name: caddy-stable
+    types: deb
+    uris: https://dl.cloudsmith.io/public/caddy/stable/deb/debian
+    suites: any-version
+    components: main
+    signed_by: https://dl.cloudsmith.io/public/caddy/stable/gpg.key
+  register: caddy_repository
+
+- name: Install Caddy
+  ansible.builtin.apt:
+    name: caddy
+    state: present
+    update_cache: "{{ caddy_repository.changed }}"
+
+- name: Create the folder for the sites
+  ansible.builtin.file:
+    path: /etc/caddy/sites
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the folder for the certificates # Caddy can read it; other accounts can't
+  ansible.builtin.file:
+    path: /etc/caddy/certs
+    state: directory
+    owner: root
+    group: caddy
+    mode: "0750"
+
+- name: Create the folder for the visitor logs
+  ansible.builtin.file:
+    path: /var/log/caddy
+    state: directory
+    owner: caddy
+    group: caddy
+    mode: "0755"
+
+# --- Only Cloudflare may reach the web ports ---
+
+- name: Install the script that lets Cloudflare in
+  ansible.builtin.copy:
+    src: cloudflare-ips.sh
+    dest: /usr/local/sbin/cloudflare-ips.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Let Cloudflare in for the first time
+  ansible.builtin.command:
+    cmd: /usr/local/sbin/cloudflare-ips.sh
+    creates: /etc/caddy/cloudflare-ips.caddy # the script writes it last; after that, the timer runs it
+
+- name: Install the weekly refresh of Cloudflare's addresses
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cloudflare-ips.service
+    - cloudflare-ips.timer
+
+- name: Start the weekly refresh
+  ansible.builtin.systemd_service:
+    name: cloudflare-ips.timer
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# --- Caddy's settings ---
+
+- name: Install Caddy's settings
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /etc/caddy/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - snippets.caddy
+    - Caddyfile
+  notify: Use Caddy's new settings
+
+- name: Run Caddy, now and after a restart
+  ansible.builtin.systemd_service:
+    name: caddy
+    state: started
+    enabled: true
