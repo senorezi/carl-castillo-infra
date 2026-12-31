@@ -1,0 +1,10 @@
+# These run once at the end, and only if a task that notifies them changed something.
+- name: Reload SSH
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: reloaded
+
+- name: Restart the log service
+  ansible.builtin.systemd_service:
+    name: systemd-journald
+    state: restarted
