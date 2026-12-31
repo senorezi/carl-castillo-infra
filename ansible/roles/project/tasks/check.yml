@@ -18,7 +18,9 @@
 - name: Stop if a secret isn't on the server
   ansible.builtin.assert:
     that: item.rc == 0
-    fail_msg: Set {{ item.item.name }} in /etc/{{ project_settings.name }}/{{ item.item.file }} on the server first, without quotes. It must not go in the repository.
+    fail_msg: >-
+      Set {{ item.item.name }} in /etc/{{ project_settings.name }}/{{ item.item.file }} on the server first,
+      without quotes. It must not go in the repository.
     quiet: true
   loop: "{{ project_secrets_found.results }}"
   loop_control:
