@@ -62,8 +62,11 @@ spec:
           env:
             - name: DIVIDENDS_DATABASE_URL
               value: postgresql:///dividends?host=/run/postgresql&user=dividends
-            - name: DIVIDENDS_REFRESH_SECRET
-              value: only-for-this-check # the real one never goes in a repository
+            - name: MASSIVE_API_KEY # emptied for the test, so the price fetch asks Massive nothing
+              value: ""
+          envFrom: # the secrets that the playbook copied from the server's files
+            - secretRef:
+                name: website-settings
           ports:
             - containerPort: 3000
           readinessProbe:
