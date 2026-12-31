@@ -1,0 +1,138 @@
+# Only for the test: can a container use the server's Postgres without a password?
+#
+# Postgres asks Linux for the account number of the program that connects. A container that
+# runs with web's number (runAsUser) should be accepted as web. ci.yml makes the accounts:
+# 3001 is tracker, the scraper; 3002 is web, the website.
+
+apiVersion: v1
+kind: ConfigMap # a settings file, given to the scraper below
+metadata:
+  name: scraper-settings
+data:
+  publish.toml: |
+    redact = ["Jane Doe"]
+---
+# The scraper, waiting for ci.yml to run its commands. The real one will be a CronJob.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: scraper
+spec:
+  securityContext:
+    runAsUser: 3001
+    runAsGroup: 3001
+    runAsNonRoot: true
+  containers:
+    - name: scraper
+      image: ghcr.io/senorezi/past-discounts-ingest:8ea8de6453322b7d2b87eea150acf96e79b726d6
+      command: ["sleep", "infinity"]
+      env:
+        # The user is in the address because the container has no account with that number.
+        - name: TRACKER_PRIVATE_DATABASE_URL
+          value: postgresql:///discounts_private?host=/run/postgresql&user=tracker
+        - name: TRACKER_PUBLIC_DATABASE_URL
+          value: postgresql:///discounts_public?host=/run/postgresql&user=tracker
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: postgres
+          mountPath: /run/postgresql
+          readOnly: true
+        - name: settings
+          mountPath: /app/publish.toml
+          subPath: publish.toml
+  volumes:
+    - name: postgres
+      hostPath:
+        path: /run/postgresql # the server's own folder, with Postgres's socket in it
+        type: Directory
+    - name: settings
+      configMap:
+        name: scraper-settings
+---
+# Runs as web, with a program that can try to connect to anything. ci.yml uses it to try
+# what the website must not be able to do.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: as-web
+spec:
+  securityContext:
+    runAsUser: 3002
+    runAsGroup: 3002
+    runAsNonRoot: true
+  containers:
+    - name: as-web
+      image: ghcr.io/senorezi/past-discounts-ingest:8ea8de6453322b7d2b87eea150acf96e79b726d6
+      command: ["sleep", "infinity"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: postgres
+          mountPath: /run/postgresql
+          readOnly: true
+  volumes:
+    - name: postgres
+      hostPath:
+        path: /run/postgresql
+        type: Directory
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: website-with-data
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: website-with-data
+  template:
+    metadata:
+      labels:
+        app: website-with-data
+    spec:
+      securityContext:
+        runAsUser: 3002
+        runAsGroup: 3002
+        runAsNonRoot: true
+      containers:
+        - name: website
+          image: ghcr.io/senorezi/past-discounts-web:8ea8de6453322b7d2b87eea150acf96e79b726d6
+          env:
+            - name: PUBLIC_DATABASE_URL
+              value: postgresql:///discounts_public?host=/run/postgresql&user=web
+          ports:
+            - containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3000
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: postgres
+              mountPath: /run/postgresql
+              readOnly: true
+      volumes:
+        - name: postgres
+          hostPath:
+            path: /run/postgresql
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: website-with-data
+spec:
+  type: NodePort
+  selector:
+    app: website-with-data
+  ports:
+    - port: 3000
+      nodePort: 30002
