@@ -142,6 +142,62 @@ jobs:
               console.log("github.com answers", (await fetch("https://github.com")).status);
             })().catch((error) => { console.error(error); process.exit(1); });'
 
+      # The projects will use Postgres without passwords, also from containers. This tries it with
+      # Past Discounts' real images, and accounts and rights like the ones on the current server.
+      - name: Make two accounts and two databases
+        working-directory: /
+        run: |
+          sudo useradd --system --uid 3001 --user-group tracker
+          sudo useradd --system --uid 3002 --user-group web
+          sudo -u postgres psql --quiet --set=ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE tracker LOGIN;
+          CREATE ROLE web LOGIN;
+          CREATE DATABASE discounts_private OWNER tracker;
+          CREATE DATABASE discounts_public OWNER tracker;
+          REVOKE ALL ON DATABASE discounts_private, discounts_public FROM PUBLIC;
+          GRANT CONNECT ON DATABASE discounts_public TO web;
+          SQL
+      - name: Check that the scraper's container can write to both databases
+        run: |
+          sudo k3s kubectl apply --filename tests/postgres.yml
+          sudo k3s kubectl wait --for=condition=Ready pod/scraper pod/as-web --timeout=120s
+          sudo k3s kubectl exec scraper -- tracker migrate
+          sudo k3s kubectl exec scraper -- tracker publish
+          cd / && sudo -u tracker psql discounts_public --quiet \
+            --command='GRANT SELECT ON ALL TABLES IN SCHEMA public TO web'
+      - name: Check that the website's container can read the public one
+        run: |
+          sudo k3s kubectl rollout status deployment/website-with-data --timeout=120s
+          for path in companies stores standouts; do
+            echo "== /api/$path"
+            curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors \
+              --write-out '\n' "http://127.0.0.1:30002/api/$path"
+          done
+      - name: Check what the website's container must not be able to do
+        run: |
+          refused() { # what it tries, the expected reason, database and user, SQL
+            local answer
+            if answer=$(sudo k3s kubectl exec as-web -- python -c \
+              'import sys, psycopg; psycopg.connect(sys.argv[1]).execute(sys.argv[2])' \
+              "postgresql:///$3&host=/run/postgresql" "$4" 2>&1); then
+              echo "the website's container can $1"
+              exit 1
+            fi
+            echo "can't $1: $(grep --max-count=1 "$2" <<< "$answer")" # fails if the reason is another one
+            grep --quiet "$2" <<< "$answer"
+          }
+          refused 'open the private database' 'permission denied for database' 'discounts_private?user=web' 'SELECT 1'
+          refused 'pretend to be the scraper' 'Peer authentication failed' 'discounts_private?user=tracker' 'SELECT 1'
+          refused 'change what is published' 'permission denied for table' 'discounts_public?user=web' 'DELETE FROM meta'
+      - name: Check that the containers find Postgres again after it restarts
+        run: |
+          sudo systemctl restart postgresql@18-main
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors \
+            --write-out '\n' http://127.0.0.1:30002/api/standouts
+          sudo k3s kubectl exec scraper -- tracker publish
+          sudo k3s kubectl get pods # RESTARTS must be 0: the same containers, not new ones
+          test "$(sudo k3s kubectl get pods --output jsonpath='{.items[*].status.containerStatuses[*].restartCount}' | tr -d ' 0')" = ''
+
       - name: Show the services' logs
         if: failure()
         run: |
@@ -149,3 +205,4 @@ jobs:
           sudo journalctl --unit k3s --no-pager --lines 60
           sudo k3s kubectl get all --all-namespaces || true
           sudo k3s kubectl describe pods || true
+          sudo k3s kubectl logs deployment/website-with-data --tail 40 || true
