@@ -1,6 +1,6 @@
-# What every project needs from the server: accounts, a database, a nightly backup, its own
-# jobs, its web address, and its space in k3s with its secrets. The values come from the
-# project's folder in projects/. The website itself isn't here: its own repository has that.
+# What every project needs from the server: accounts, a database, a nightly backup, its web
+# address, and its space in k3s with its secrets. The values come from the project's folder in
+# projects/. The website and its daily jobs aren't here: its own repository has those.
 
 - name: Read the project's settings
   ansible.builtin.include_vars:
@@ -40,7 +40,7 @@
   register: project_database
   changed_when: "'CREATE' in project_database.stdout" # psql prints it only when it made something
 
-# --- The nightly backup, and the project's own jobs ---
+# --- The nightly backup ---
 
 - name: Create the project's folders
   ansible.builtin.file:
@@ -77,22 +77,12 @@
     - service
     - timer
 
-- name: Install the project's own jobs
-  ansible.builtin.copy:
-    src: "{{ project_files }}/{{ item.0 }}.{{ item.1 }}"
-    dest: /etc/systemd/system/{{ item.0 }}.{{ item.1 }}
-    owner: root
-    group: root
-    mode: "0644"
-  loop: "{{ project_settings.jobs | product(['service', 'timer']) | list }}"
-
-- name: Start the timers
+- name: Start the backup's timer
   ansible.builtin.systemd_service:
-    name: "{{ item }}.timer"
+    name: "{{ project_settings.name }}-backup.timer"
     state: started
     enabled: true
     daemon_reload: true
-  loop: "{{ [project_settings.name + '-backup'] + project_settings.jobs }}"
 
 # --- The web address and the space in k3s ---
 

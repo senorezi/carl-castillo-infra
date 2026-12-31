@@ -65,16 +65,15 @@ The steps are written once, in `ansible/roles/project/`. Each project has a fold
 
 | File | Holds |
 |---|---|
-| `project.yml` | Its name, account numbers, backup time, own jobs, and which secrets it needs |
+| `project.yml` | Its name, account numbers, backup time, and which secrets it needs |
 | `database.sql` | Its database, and what each account may do |
 | `NAME.caddy` | Its web address |
-| `JOB.service` and `JOB.timer` | Jobs that only this project has |
 
 To add a project, make its folder and add it to the list in `ansible/site.yml`. In k3s, its website must be a Deployment called `website`, and gets its secrets from the Secret `website-settings`.
 
 ## Dividend Tracker
 
-The first project. Its folder prepares the server. The website's own files for k3s will be in [its repository](https://github.com/senorezi/dividend-tracker).
+The first project. Its folder prepares the server. What runs in k3s, the website and its daily price fetch, is in [its own repository](https://github.com/senorezi/dividend-tracker/tree/main/deploy/k8s), and the checks here try it out.
 
 | Part | What it does |
 |---|---|
@@ -84,7 +83,6 @@ The first project. Its folder prepares the server. The website's own files for k
 | Web address | Caddy sends `dividends.carlcastillo.dev` to port 30011, and refuses visitors who try to start the daily price fetch |
 | Space in k3s | The namespace `dividend-tracker`, which may use the account numbers 3011 and 3012 |
 | Secrets | Copied from the server's files into k3s, where the website gets them. A changed one restarts the website |
-| Daily price fetch | At 7:00 AM Eastern, a timer asks the website to fetch new prices |
 
 **The secrets are never in this repository.** They're in two files on the server that only root can read, in the same format as on the current server, and without quotes around the values:
 
@@ -120,7 +118,7 @@ On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
 7. runs a website in k3s, and checks that it answers on the server itself but not from outside;
 8. runs Past Discounts' scraper and website in k3s with Postgres and no passwords. The website must be able to read the public database, and must not be able to open the private one, pretend to be the scraper, or change anything;
 9. tries 12 pods that break the rule on account numbers. Each must be refused, for the right reason;
-10. runs Dividend Tracker's image in its own space, visits it through Caddy, and tries what each of its accounts can do in Postgres;
+10. runs Dividend Tracker from its own Kubernetes files, visits it through Caddy, and tries what each of its accounts can do in Postgres. It keeps visiting while a new version is deployed and then a broken one, and every visit must be answered;
 11. changes a secret and runs the playbook again: the website must restart with the new one, and the daily price fetch, started while the website is off, must wait for it and be accepted;
 12. makes a backup of Dividend Tracker's database and restores it.
 
