@@ -107,7 +107,7 @@ On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
 8. runs Past Discounts' scraper and website in k3s with Postgres and no passwords. The website must be able to read the public database, and must not be able to open the private one, pretend to be the scraper, or change anything;
 9. tries 12 pods that break the rule on account numbers. Each must be refused, for the right reason;
 10. runs Dividend Tracker's image in its own space, visits it through Caddy, and tries what each of its accounts can do in Postgres;
-11. changes a secret and runs the playbook again: the website must restart with the new one, and the daily price fetch must be accepted with it;
+11. changes a secret and runs the playbook again: the website must restart with the new one, and the daily price fetch, started while the website is off, must wait for it and be accepted;
 12. makes a backup of Dividend Tracker's database and restores it.
 
 ## Projects on the server
