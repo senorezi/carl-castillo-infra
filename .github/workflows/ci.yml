@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   ansible:
-    runs-on: ubuntu-latest # an empty machine, deleted afterwards. It stands in for the server
+    runs-on: ubuntu-26.04 # a machine deleted afterwards. It stands in for the server
     defaults:
       run:
         shell: bash # stops when any command in a "|" fails
@@ -29,6 +29,10 @@ jobs:
         run: ansible-lint --strict --profile production site.yml
       - name: Make an SSH key for this run
         run: mkdir -p ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/test-key
+      - name: Remove the Postgres that GitHub's machine comes with # a new server has none
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get purge --yes --quiet 'postgresql*'
+          sudo rm -rf /etc/postgresql /var/lib/postgresql
       - name: Set up the machine
         run: ansible-playbook --inventory inventories/test.yml site.yml
       - name: Run it again, which must change nothing
@@ -56,3 +60,18 @@ jobs:
           grep --quiet 'Status: active' firewall.txt
           grep --quiet 'deny (incoming)' firewall.txt
           swapon --show | grep /swapfile-test
+      - name: Check Postgres
+        working-directory: / # the postgres account can't open the repo's folder
+        run: |
+          found=$(sudo -u postgres psql --tuples-only --no-align --field-separator=' ' \
+            --command="SELECT current_setting('server_version_num')::int / 10000, current_setting('server_encoding')")
+          echo "Postgres $found"
+          test "$found" = '18 UTF8'
+          if ss --listening --tcp --numeric | grep ':5432'; then
+            echo "Postgres has a network port open"
+            exit 1
+          fi
+          # Without a password, Postgres must still tell the server's accounts apart.
+          refused=$(sudo -u nobody psql --username=postgres --command='SELECT 1' 2>&1 || true)
+          echo "$refused"
+          grep --quiet 'Peer authentication failed' <<< "$refused"

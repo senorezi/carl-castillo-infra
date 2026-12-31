@@ -2,7 +2,7 @@
 
 The code that will build the server behind [carlcastillo.dev](https://carlcastillo.dev) and its projects, using Ansible.
 
-**It doesn't manage the server yet.** So far it has the server's base, which is tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
+**It doesn't manage the server yet.** So far it has the server's base and Postgres, which are tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
 
 ## Folders
 
@@ -10,6 +10,7 @@ The code that will build the server behind [carlcastillo.dev](https://carlcastil
 |---|---|
 | `ansible/` | `site.yml` lists the roles the server gets. `inventories/` says which machine to set up, and its settings. |
 | `ansible/roles/base/` | What every server needs before any project |
+| `ansible/roles/postgres/` | The database server that the projects share |
 | `.github/workflows/` | The checks that run on every push |
 
 ## The base
@@ -25,14 +26,19 @@ The code that will build the server behind [carlcastillo.dev](https://carlcastil
 
 `base_deploy_keys` must hold at least one public SSH key. Without it the playbook stops before it changes anything, because turning off passwords would lock everyone out.
 
+## Postgres
+
+Postgres 18, from Ubuntu's own packages. It has no network port and no passwords: a program on the server connects through a local socket, and Postgres recognizes the account that runs it. Each project's databases and accounts aren't here yet.
+
 ## How it's tested
 
-On every push, GitHub Actions starts an empty Ubuntu machine and:
+On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
 
 1. checks the playbook with `ansible-lint`;
 2. runs the playbook;
 3. runs it again. The second run must change nothing, which shows that it's safe to repeat;
-4. logs in as `deploy` over SSH and uses `sudo`, then checks the SSH settings, the firewall and the swap file.
+4. logs in as `deploy` over SSH and uses `sudo`, then checks the SSH settings, the firewall and the swap file;
+5. checks that Postgres runs, has no network port, and refuses an account that pretends to be another.
 
 ## Projects on the server
 
