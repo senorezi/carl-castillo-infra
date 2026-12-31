@@ -26,7 +26,9 @@ jobs:
           python -m pip install --quiet -r requirements.txt
           ansible-galaxy collection install -r requirements.yml
       - name: Check the playbook for mistakes
-        run: ansible-lint --strict --profile production site.yml
+        run: |
+          ansible-lint --strict --profile production site.yml
+          shellcheck roles/*/files/*.sh
       - name: Make an SSH key for this run
         run: mkdir -p ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/test-key
       - name: Remove the Postgres that GitHub's machine comes with # a new server has none
@@ -75,3 +77,34 @@ jobs:
           refused=$(sudo -u nobody psql --username=postgres --command='SELECT 1' 2>&1 || true)
           echo "$refused"
           grep --quiet 'Peer authentication failed' <<< "$refused"
+      # No project is here yet, so visit a small site made for the test, with its own certificate.
+      - name: Check that Caddy serves a site
+        run: |
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj '/CN=site.test' -addext 'subjectAltName=DNS:site.test' -keyout site-key.pem -out site.pem 2>/dev/null
+          sudo install -o root -g caddy -m 640 site.pem site-key.pem /etc/caddy/certs/
+          sudo tee /etc/caddy/sites/test.caddy > /dev/null <<'SITE'
+          site.test {
+            tls /etc/caddy/certs/site.pem /etc/caddy/certs/site-key.pem
+            import security_headers
+            import access_log test
+            respond "Caddy works"
+          }
+          SITE
+          sudo systemctl reload caddy
+          curl --fail --silent --show-error --include --http1.1 --cacert site.pem \
+            --resolve site.test:443:127.0.0.1 https://site.test/ | tee answer.txt
+          grep --quiet 'Caddy works' answer.txt
+          grep --quiet --ignore-case '^strict-transport-security: max-age=31536000' answer.txt
+          sudo test -s /var/log/caddy/test.log
+      - name: Check that only Cloudflare can reach the web ports
+        run: |
+          sudo ufw status | grep '80,443' > web-rules.txt
+          head -n 3 web-rules.txt
+          echo "$(wc -l < web-rules.txt) rules"
+          test "$(wc -l < web-rules.txt)" -ge 10
+          if grep --invert-match '# cloudflare$' web-rules.txt || grep Anywhere web-rules.txt; then
+            echo "someone else can reach the web ports"
+            exit 1
+          fi
+          systemctl is-enabled cloudflare-ips.timer

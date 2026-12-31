@@ -1,0 +1,13 @@
+# Both run when a task notifies "Use Caddy's new settings", in this order. If the check
+# fails, the playbook stops before the reload and Caddy keeps serving with the old settings.
+- name: Check Caddy's settings
+  # As caddy: this opens the log files, and root would create them as its own.
+  ansible.builtin.command: runuser -u caddy -- caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
+  changed_when: false # it only looks
+  listen: Use Caddy's new settings
+
+- name: Reload Caddy
+  ansible.builtin.systemd_service:
+    name: caddy
+    state: reloaded
+  listen: Use Caddy's new settings
