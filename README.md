@@ -1,4 +1,4 @@
-# carlcastillo-infra
+# carl-castillo-infra
 
 The code that will build the server behind [carlcastillo.dev](https://carlcastillo.dev) and its projects, using Ansible.
 
