@@ -8,6 +8,9 @@
 # lets Cloudflare's addresses reach ports 80 and 443.
 {
 	auto_https disable_certs
+{% if caddy_listen_on %}
+	default_bind {{ caddy_listen_on }}
+{% endif %}
 	servers {
 		# Log the visitor's address instead of Cloudflare's. The list is written by
 		# cloudflare-ips.sh, which also updates the firewall.

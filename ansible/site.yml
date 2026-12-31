@@ -3,8 +3,25 @@
 - name: Set up the server
   hosts: server
   become: true # as root, through sudo
+  # Before anything changes: stopping halfway would skip the reloads that come at the end.
+  pre_tasks:
+    - name: Look for the certificates
+      ansible.builtin.stat:
+        path: /etc/caddy/certs/{{ item }}
+      loop: "{{ caddy_certificates | product(['.pem', '-key.pem']) | map('join') | list }}"
+      register: site_certificates
+
+    - name: Stop if a certificate isn't on the server
+      ansible.builtin.assert:
+        that: item.stat.exists
+        fail_msg: Copy the certificate to {{ item.invocation.module_args.path }} on the server first. It must not go in the repository.
+        quiet: true
+      loop: "{{ site_certificates.results }}"
+      loop_control:
+        label: "{{ item.item }}"
   roles:
     - base
     - postgres
     - caddy
     - k3s
+    - dividend_tracker

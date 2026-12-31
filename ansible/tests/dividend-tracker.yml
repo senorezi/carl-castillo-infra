@@ -1,0 +1,98 @@
+# Only for the test: Dividend Tracker's image in its own space, with the server's real accounts
+# and database. The real files will be in that project's repository.
+
+# Makes the tables, as their owner, then stops.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  namespace: dividend-tracker
+spec:
+  backoffLimit: 0 # don't try again: a failure should show
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsUser: 3012
+        runAsGroup: 3012
+        runAsNonRoot: true
+      containers:
+        - name: migrate
+          image: ghcr.io/senorezi/dividend-tracker-web:787e0dfd2b7465bc6003c5249f70142812432b87
+          command: ["node", "database/migrate.mjs"]
+          env:
+            - name: DIVIDENDS_DATABASE_URL
+              value: postgresql:///dividends?host=/run/postgresql&user=dividends-owner
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: postgres
+              mountPath: /run/postgresql
+              readOnly: true
+      volumes:
+        - name: postgres
+          hostPath:
+            path: /run/postgresql
+            type: Directory
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: website
+  namespace: dividend-tracker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: website
+  template:
+    metadata:
+      labels:
+        app: website
+    spec:
+      securityContext:
+        runAsUser: 3011
+        runAsGroup: 3011
+        runAsNonRoot: true
+      containers:
+        - name: website
+          image: ghcr.io/senorezi/dividend-tracker-web:787e0dfd2b7465bc6003c5249f70142812432b87
+          env:
+            - name: DIVIDENDS_DATABASE_URL
+              value: postgresql:///dividends?host=/run/postgresql&user=dividends
+            - name: DIVIDENDS_REFRESH_SECRET
+              value: only-for-this-check # the real one never goes in a repository
+          ports:
+            - containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3000
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: postgres
+              mountPath: /run/postgresql
+              readOnly: true
+      volumes:
+        - name: postgres
+          hostPath:
+            path: /run/postgresql
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: website
+  namespace: dividend-tracker
+spec:
+  type: NodePort
+  selector:
+    app: website
+  ports:
+    - port: 3000
+      nodePort: 30011 # where Caddy sends dividends.carlcastillo.dev

@@ -35,6 +35,19 @@ jobs:
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get purge --yes --quiet 'postgresql*'
           sudo rm -rf /etc/postgresql /var/lib/postgresql
+      # The real certificate goes on the server by hand. This one is only for this run.
+      - name: Put a certificate on the machine
+        run: |
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj '/CN=carlcastillo.dev' -addext 'subjectAltName=DNS:carlcastillo.dev,DNS:*.carlcastillo.dev' \
+            -keyout carlcastillo.dev-key.pem -out carlcastillo.dev.pem 2>/dev/null
+          if ansible-playbook --inventory inventories/test.yml site.yml > without-certificate.txt; then
+            echo "the playbook ran without a certificate"
+            exit 1
+          fi
+          grep --max-count=1 'Copy the certificate to' without-certificate.txt
+          grep 'changed=0 ' without-certificate.txt # it must stop before it changes anything
+          sudo install -D --mode=600 --target-directory=/etc/caddy/certs carlcastillo.dev.pem carlcastillo.dev-key.pem
       - name: Set up the machine
         run: ansible-playbook --inventory inventories/test.yml site.yml
       - name: Run it again, which must change nothing
@@ -77,7 +90,7 @@ jobs:
           refused=$(sudo -u nobody psql --username=postgres --command='SELECT 1' 2>&1 || true)
           echo "$refused"
           grep --quiet 'Peer authentication failed' <<< "$refused"
-      # No project is here yet, so visit a small site made for the test, with its own certificate.
+      # A small site made for the test, with its own certificate. The real one is visited further down.
       # It uses only 127.0.0.1: some of GitHub's machines run a proxy of their own on 127.0.0.2:443.
       - name: Check that Caddy serves a site
         run: |
@@ -203,6 +216,66 @@ jobs:
           sudo k3s kubectl get pods # RESTARTS must be 0: the same containers, not new ones
           test "$(sudo k3s kubectl get pods --output jsonpath='{.items[*].status.containerStatuses[*].restartCount}' | tr -d ' 0')" = ''
 
+      # Dividend Tracker, with the accounts, database, address and space that the playbook made.
+      - name: Copy Dividend Tracker's repo onto the machine # for its two scripts about rights
+        uses: actions/checkout@v7
+        with:
+          repository: senorezi/dividend-tracker
+          ref: 787e0dfd2b7465bc6003c5249f70142812432b87 # the same version as the image in the test
+          path: dividend-tracker
+      - name: Run Dividend Tracker in its own space
+        run: |
+          accounts=$(sudo k3s kubectl get namespace dividend-tracker \
+            --output jsonpath='{.metadata.annotations.carlcastillo\.dev/accounts}')
+          echo "account numbers it may use: $accounts"
+          test "$accounts" = 3011,3012
+          sudo k3s kubectl apply --filename tests/dividend-tracker.yml
+          sudo k3s kubectl wait --namespace dividend-tracker --for=condition=complete job/migrate --timeout=120s
+          sudo k3s kubectl logs --namespace dividend-tracker job/migrate
+          (cd / && sudo -u dividends-owner psql --quiet --set=ON_ERROR_STOP=1 dividends) \
+            < ../dividend-tracker/scripts/web-grants.sql
+          sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
+      - name: Visit Dividend Tracker through Caddy
+        run: |
+          visit() {
+            curl --silent --show-error --cacert carlcastillo.dev.pem \
+              --resolve dividends.carlcastillo.dev:443:127.0.0.1 "$@"
+          }
+          visit --fail --retry 30 --retry-delay 1 --retry-all-errors \
+            https://dividends.carlcastillo.dev/ | grep --only-matching '<title>[^<]*</title>'
+          visit --fail https://dividends.carlcastillo.dev/api/portfolio | jq --exit-status --compact-output '{sample, today}'
+          status=$(visit --request POST --output /dev/null --write-out '%{http_code}' https://dividends.carlcastillo.dev/api/refresh)
+          echo "a visitor who tries to start the daily fetch gets $status"
+          test "$status" = 404
+      # Without the key for the prices the fetch fails, and the website must record that.
+      - name: Check that Dividend Tracker can save data
+        run: |
+          curl --silent --show-error --request POST --header 'Authorization: Bearer only-for-this-check' \
+            --write-out '\n' http://127.0.0.1:30011/api/refresh
+          cd / && sudo -u dividends psql --tuples-only --no-align dividends \
+            --command='SELECT error FROM refresh_runs WHERE finished_at IS NOT NULL' | grep MASSIVE_API_KEY
+      - name: Check what each of its accounts can do # also tries to open Past Discounts' databases
+        run: bash ../dividend-tracker/scripts/check-rights.sh
+      - name: Check that a backup can be restored
+        working-directory: /
+        run: |
+          systemctl is-enabled dividend-tracker-backup.timer
+          systemctl list-timers dividend-tracker-backup.timer --no-pager
+          sudo -u dividends-owner psql --quiet dividends \
+            --command="INSERT INTO holdings SELECT id, 'TEST', 12.5, 3, now() FROM accounts"
+          sudo systemctl start dividend-tracker-backup
+          sudo journalctl --unit dividend-tracker-backup --output cat --no-pager | grep '^backup: .*(1 holdings); 1 kept'
+          backup=$(sudo find /var/lib/dividend-tracker/backups -name 'dividends-*.dump')
+          if sudo -u dividends test -r "$backup"; then
+            echo "the website can read the backups"
+            exit 1
+          fi
+          sudo -u postgres createdb restored
+          sudo cat "$backup" | sudo -u postgres pg_restore --exit-on-error --dbname=restored
+          restored=$(sudo -u postgres psql --tuples-only --no-align restored --command='SELECT ticker, shares FROM holdings')
+          echo "restored: $restored"
+          test "$restored" = 'TEST|12.5'
+
       - name: Show the services' logs
         if: failure()
         run: |
@@ -212,3 +285,7 @@ jobs:
           sudo k3s kubectl describe pods || true
           sudo k3s kubectl get events || true
           sudo k3s kubectl logs deployment/website-with-data --tail 40 || true
+          sudo k3s kubectl describe pods --namespace dividend-tracker || true
+          sudo k3s kubectl logs --namespace dividend-tracker job/migrate || true
+          sudo k3s kubectl logs --namespace dividend-tracker deployment/website --tail 40 || true
+          sudo journalctl --unit dividend-tracker-backup --no-pager --lines 20

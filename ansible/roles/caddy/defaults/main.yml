@@ -1,0 +1,6 @@
+# Certificates that must be in /etc/caddy/certs/ before the playbook runs: NAME.pem and NAME-key.pem.
+caddy_certificates:
+  - carlcastillo.dev
+
+# The server's address that Caddy listens on. Empty: all of them.
+caddy_listen_on: ""

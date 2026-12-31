@@ -1,0 +1,97 @@
+# What Dividend Tracker needs from the server: accounts, a database, a nightly backup, its web
+# address and its space in k3s. The website itself isn't here: its own repository has that.
+
+# --- Accounts. Postgres recognizes each by its number, also from a container ---
+
+# The numbers are fixed, because the project's Kubernetes files name them. See the README's list.
+- name: Create the groups
+  ansible.builtin.group:
+    name: "{{ item.name }}"
+    gid: "{{ item.number }}"
+    system: true
+  loop: "{{ dividend_tracker_accounts }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Create the accounts # programs use them; nobody can log in as one
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    uid: "{{ item.number }}"
+    group: "{{ item.name }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+  loop: "{{ dividend_tracker_accounts }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# --- The database, still empty: the website's image makes the tables ---
+
+- name: Create the database and what each account may do
+  ansible.builtin.command:
+    cmd: runuser -u postgres -- psql --no-psqlrc --set=ON_ERROR_STOP=1
+    chdir: / # the postgres account can't open every folder
+    stdin: "{{ lookup('ansible.builtin.file', 'database.sql') }}"
+  register: dividend_tracker_database
+  changed_when: "'CREATE' in dividend_tracker_database.stdout" # psql prints it only when it made something
+
+# --- The nightly backup ---
+
+- name: Create the project's folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /etc/dividend-tracker, owner: root, mode: "0700" } # settings and secrets, put there by hand
+    - { path: /var/lib/dividend-tracker, owner: root, mode: "0755" }
+    - { path: /var/lib/dividend-tracker/backups, owner: dividends-backup, mode: "0700" } # closed to the website
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install the backup script
+  ansible.builtin.copy:
+    src: dividend-tracker-backup.sh
+    dest: /usr/local/sbin/dividend-tracker-backup.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the backup's service and its timer
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dividend-tracker-backup.service
+    - dividend-tracker-backup.timer
+
+- name: Start the nightly backup's timer
+  ansible.builtin.systemd_service:
+    name: dividend-tracker-backup.timer
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# --- The web address and the space in k3s ---
+
+- name: Tell Caddy where the website is
+  ansible.builtin.copy:
+    src: dividend-tracker.caddy
+    dest: /etc/caddy/sites/dividend-tracker.caddy
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Use Caddy's new settings
+
+- name: Create the project's space in k3s # k3s applies what's in this folder by itself
+  ansible.builtin.copy:
+    src: namespace.yaml
+    dest: /var/lib/rancher/k3s/server/manifests/dividend-tracker.yaml
+    owner: root
+    group: root
+    mode: "0600"

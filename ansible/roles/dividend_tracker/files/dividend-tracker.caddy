@@ -1,0 +1,14 @@
+# From carl-castillo-infra: Dividend Tracker's address.
+dividends.carlcastillo.dev {
+	tls /etc/caddy/certs/carlcastillo.dev.pem /etc/caddy/certs/carlcastillo.dev-key.pem
+	encode zstd gzip
+	import security_headers
+
+	# The daily fetch is started only from the server itself, not by visitors.
+	respond /api/refresh* 404
+
+	# The port that the website's Service opens in k3s. It answers only on this server.
+	reverse_proxy 127.0.0.1:30011
+
+	import access_log dividends
+}
