@@ -8,12 +8,13 @@ The code that will build the server behind [carlcastillo.dev](https://carlcastil
 
 | Folder | What |
 |---|---|
-| `ansible/` | `site.yml` lists the roles the server gets. `inventories/` says which machine to set up, and its settings. |
+| `ansible/` | `site.yml` lists the roles and the projects the server gets. `inventories/` says which machine to set up, and its settings. |
 | `ansible/roles/base/` | What every server needs before any project |
 | `ansible/roles/postgres/` | The database server that the projects share |
 | `ansible/roles/caddy/` | The web server that passes visitors to each site |
 | `ansible/roles/k3s/` | Kubernetes, which runs the projects' containers |
-| `ansible/roles/dividend_tracker/` | What Dividend Tracker needs from the server |
+| `ansible/roles/project/` | The steps that prepare the server for a project, the same for each |
+| `ansible/projects/` | One folder per project, with its own values for those steps. So far `dividend_tracker/` |
 | `ansible/tests/` | What the checks run in k3s |
 | `.github/workflows/` | The checks that run on every push |
 
@@ -32,7 +33,7 @@ The code that will build the server behind [carlcastillo.dev](https://carlcastil
 
 ## Postgres
 
-Postgres 18, from Ubuntu's own packages. It has no network port and no passwords: a program on the server connects through a local socket, and Postgres recognizes the account that runs it. Each project's databases and accounts come with its own role.
+Postgres 18, from Ubuntu's own packages. It has no network port and no passwords: a program on the server connects through a local socket, and Postgres recognizes the account that runs it. Each project's databases and accounts come from its folder in `ansible/projects/`.
 
 ## Caddy
 
@@ -44,7 +45,7 @@ Visitors reach Cloudflare, Cloudflare reaches Caddy over HTTPS, and Caddy passes
 - Certificates aren't in this repository. They're copied by hand to `/etc/caddy/certs/` on the server, once: `carlcastillo.dev.pem` and `carlcastillo.dev-key.pem`. Without them the playbook stops before it changes anything.
 - Caddy comes from its own package repository, so the daily security updates don't include it.
 
-Each site's file comes with its project's role.
+Each site's file is in its project's folder.
 
 ## k3s
 
@@ -58,9 +59,22 @@ Each site's file comes with its project's role.
 
 No project runs in it yet.
 
+## Projects
+
+The steps are written once, in `ansible/roles/project/`. Each project has a folder in `ansible/projects/` with only what's its own:
+
+| File | Holds |
+|---|---|
+| `project.yml` | Its name, account numbers, backup time, own jobs, and which secrets it needs |
+| `database.sql` | Its database, and what each account may do |
+| `NAME.caddy` | Its web address |
+| `JOB.service` and `JOB.timer` | Jobs that only this project has |
+
+To add a project, make its folder and add it to the list in `ansible/site.yml`. In k3s, its website must be a Deployment called `website`, and gets its secrets from the Secret `website-settings`.
+
 ## Dividend Tracker
 
-Its role prepares the server. The website's own files for k3s will be in [its repository](https://github.com/senorezi/dividend-tracker).
+The first project. Its folder prepares the server. The website's own files for k3s will be in [its repository](https://github.com/senorezi/dividend-tracker).
 
 | Part | What it does |
 |---|---|

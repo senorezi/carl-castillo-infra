@@ -1,0 +1,27 @@
+# Runs before anything on the server changes: are the project's secrets there?
+
+- name: Read the project's settings
+  ansible.builtin.include_vars:
+    file: "{{ project_files }}/project.yml"
+    name: project_settings
+
+# grep --quiet prints nothing, so no secret ends up in a log.
+- name: Look for the secrets
+  ansible.builtin.command: grep --quiet "^{{ item.name }}=[^\"']" /etc/{{ project_settings.name }}/{{ item.file }}
+  loop: "{{ project_settings.secrets }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: project_secrets_found
+  changed_when: false # it only looks
+  failed_when: false # the next task says what's missing
+
+- name: Stop if a secret isn't on the server
+  ansible.builtin.assert:
+    that: item.rc == 0
+    fail_msg: >-
+      Set {{ item.item.name }} in /etc/{{ project_settings.name }}/{{ item.item.file }} on the server first,
+      without quotes. It must not go in the repository.
+    quiet: true
+  loop: "{{ project_secrets_found.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
