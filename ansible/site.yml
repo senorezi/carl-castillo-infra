@@ -1,0 +1,12 @@
+# Everything the server should have. Ansible only changes what isn't like this yet,
+# so it's safe to run again.
+- name: Set up the server
+  hosts: server
+  become: true # as root, through sudo
+  tasks:
+    - name: Install ncdu, which shows what fills the disk
+      ansible.builtin.apt:
+        name: ncdu
+        state: present
+        update_cache: true
+        cache_valid_time: 3600 # seconds before it asks Ubuntu for a new package list

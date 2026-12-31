@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  workflow_dispatch: # the "Run workflow" button
+
+permissions:
+  contents: read
+
+jobs:
+  ansible:
+    runs-on: ubuntu-latest # an empty machine, deleted afterwards. It stands in for the server
+    defaults:
+      run:
+        shell: bash # stops when any command in a "|" fails
+        working-directory: ansible
+    steps:
+      - name: Copy the repo onto the machine
+        uses: actions/checkout@v7
+      - name: Set up Python 3.14 # Ansible is a Python program
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install Ansible
+        run: python -m pip install --quiet -r requirements.txt
+      - name: Check the playbook for mistakes
+        run: ansible-lint --strict --profile production site.yml
+      - name: Set up the machine
+        run: ansible-playbook --inventory inventories/test.yml site.yml
+      - name: Run it again, which must change nothing
+        run: |
+          ansible-playbook --inventory inventories/test.yml site.yml | tee second-run.txt
+          grep --quiet 'changed=0 ' second-run.txt

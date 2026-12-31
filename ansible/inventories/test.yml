@@ -1,0 +1,7 @@
+# Which machine to set up: here, the one Ansible is running on.
+# Only for GitHub's temporary machines. There's no real server in this repository yet.
+server:
+  hosts:
+    this-machine:
+      ansible_connection: local # no SSH
+      ansible_python_interpreter: /usr/bin/python3 # Ubuntu's own, which can use apt

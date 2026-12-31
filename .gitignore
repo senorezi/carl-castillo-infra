@@ -1,0 +1,13 @@
+# Keys, passwords and the real server's address never go in this repository: it's public.
+.env*
+*.pem
+*.key
+id_*
+*.vault
+inventories/production*
+
+# Written by Ansible and Python
+*.retry
+.ansible/
+.venv/
+__pycache__/
