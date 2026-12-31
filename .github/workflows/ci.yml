@@ -281,11 +281,15 @@ jobs:
           sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
       # The timer's own job, with the changed secret. The website has no key for the prices here, so
       # the fetch must fail, and the website must save why. That also shows that it can write.
+      # The job starts while the website is off, as after a server restart, so it must wait for it.
       - name: Check the daily price fetch
         working-directory: /
         run: |
           systemctl is-enabled dividend-tracker-refresh.timer
           systemctl list-timers dividend-tracker-refresh.timer --no-pager
+          sudo k3s kubectl scale --namespace dividend-tracker deployment/website --replicas=0
+          sudo k3s kubectl wait --namespace dividend-tracker --for=delete pod --selector app=website --timeout=60s
+          (sleep 5; sudo k3s kubectl scale --namespace dividend-tracker deployment/website --replicas=1) &
           if sudo systemctl start dividend-tracker-refresh; then
             echo "the job must fail when the fetch fails"
             exit 1
