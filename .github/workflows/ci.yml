@@ -111,6 +111,39 @@ jobs:
           fi
           systemctl is-enabled cloudflare-ips.timer
 
+      - name: Check that k3s runs a website
+        run: |
+          for try in $(seq 1 60); do sudo k3s kubectl get nodes 2>/dev/null | grep --quiet ' Ready ' && break; sleep 1; done
+          sudo k3s kubectl apply --filename tests/website.yml
+          sudo k3s kubectl rollout status deployment/website --timeout 120s
+          sudo k3s kubectl get deployments,pods,services
+          curl --fail --silent --show-error http://127.0.0.1:30001/ | grep --only-matching '<title>[^<]*</title>'
+      - name: Check that the website can only be reached through the server
+        run: |
+          address=$(hostname --all-ip-addresses | cut -d' ' -f1) # this machine's address on the network
+          echo "trying $address"
+          if curl --silent --max-time 5 --output /dev/null "http://$address:30001/"; then
+            echo "the website also answers on $address, so visitors could go around Caddy and Cloudflare"
+            exit 1
+          fi
+          if sudo ufw status | grep '6443' | grep --invert-match '10.42.0.0/16'; then
+            echo "the control port is open to more than the containers"
+            exit 1
+          fi
+          echo "closed from outside"
+      - name: Check that a container can find names and reach the internet
+        run: |
+          sudo k3s kubectl exec deployment/website -- node -e '
+            const dns = require("node:dns").promises;
+            (async () => {
+              console.log("kubernetes is at", (await dns.lookup("kubernetes.default.svc.cluster.local")).address);
+              console.log("github.com answers", (await fetch("https://github.com")).status);
+            })().catch((error) => { console.error(error); process.exit(1); });'
+
       - name: Show the services' logs
         if: failure()
-        run: sudo journalctl --unit caddy --unit 'postgresql*' --unit ssh --no-pager --lines 60
+        run: |
+          sudo journalctl --unit caddy --unit 'postgresql*' --unit ssh --no-pager --lines 60
+          sudo journalctl --unit k3s --no-pager --lines 60
+          sudo k3s kubectl get all --all-namespaces || true
+          sudo k3s kubectl describe pods || true

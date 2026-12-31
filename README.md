@@ -2,7 +2,7 @@
 
 The code that will build the server behind [carlcastillo.dev](https://carlcastillo.dev) and its projects, using Ansible.
 
-**It doesn't manage the server yet.** So far it has the server's base, Postgres and Caddy, which are tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
+**It doesn't manage the server yet.** So far it has the server's base, Postgres, Caddy and k3s, which are tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
 
 ## Folders
 
@@ -12,6 +12,8 @@ The code that will build the server behind [carlcastillo.dev](https://carlcastil
 | `ansible/roles/base/` | What every server needs before any project |
 | `ansible/roles/postgres/` | The database server that the projects share |
 | `ansible/roles/caddy/` | The web server that passes visitors to each site |
+| `ansible/roles/k3s/` | Kubernetes, which runs the projects' containers |
+| `ansible/tests/` | A small website that the checks run in k3s |
 | `.github/workflows/` | The checks that run on every push |
 
 ## The base
@@ -43,6 +45,17 @@ Visitors reach Cloudflare, Cloudflare reaches Caddy over HTTPS, and Caddy passes
 
 There are no sites here yet. Each comes with its project.
 
+## k3s
+
+[k3s](https://k3s.io) is a small version of Kubernetes that fits on one server. It will run each project's containers.
+
+- **Caddy stays in front.** k3s's own web entry is turned off. A website in k3s gets a port that answers only on the server itself, where Caddy is.
+- **The control port is closed to the internet.** Only containers can reach it.
+- **Postgres stays outside k3s,** because containers are replaced on every deploy and the data must not be.
+- **The version is fixed** in `ansible/roles/k3s/defaults/main.yml`, with the installer's checksum. Updating it is a pull request.
+
+No project runs in it yet.
+
 ## How it's tested
 
 On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
@@ -52,7 +65,8 @@ On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
 3. runs it again. The second run must change nothing, which shows that it's safe to repeat;
 4. logs in as `deploy` over SSH and uses `sudo`, then checks the SSH settings, the firewall and the swap file;
 5. checks that Postgres runs, has no network port, and refuses an account that pretends to be another;
-6. visits a small test site through Caddy over HTTPS, and checks that only Cloudflare's addresses can reach the web ports.
+6. visits a small test site through Caddy over HTTPS, and checks that only Cloudflare's addresses can reach the web ports;
+7. runs a website in k3s, and checks that it answers on the server itself but not from outside.
 
 ## Projects on the server
 

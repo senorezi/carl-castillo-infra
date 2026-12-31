@@ -1,0 +1,40 @@
+# Only for the test: runs Past Discounts' website in k3s, without a database.
+# The real one will be in that project's own repository.
+
+# "Keep one copy of this website running."
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: website
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: website
+  template: # each copy is a pod, made like this
+    metadata:
+      labels:
+        app: website
+    spec:
+      containers:
+        - name: website
+          image: ghcr.io/senorezi/past-discounts-web:8ea8de6453322b7d2b87eea150acf96e79b726d6
+          ports:
+            - containerPort: 3000
+          readinessProbe: # it gets visitors only once this page answers
+            httpGet:
+              path: /
+              port: 3000
+---
+# "Give it an address that doesn't change, whichever pod is running."
+apiVersion: v1
+kind: Service
+metadata:
+  name: website
+spec:
+  type: NodePort
+  selector:
+    app: website
+  ports:
+    - port: 3000
+      nodePort: 30001 # Caddy can reach it at 127.0.0.1:30001

@@ -1,0 +1,59 @@
+# Kubernetes, in its small version for one server. It runs the projects' containers.
+
+# The control port (6443) stays closed to the internet. Only containers may use it.
+- name: Let the containers reach Kubernetes
+  community.general.ufw:
+    rule: allow
+    from_ip: 10.42.0.0/16 # the addresses k3s gives to containers
+    to_port: "{{ item }}"
+    proto: tcp
+    comment: k3s containers
+  loop:
+    - "6443" # Kubernetes itself
+    - "10250" # how much memory and processor each container uses
+
+- name: Create the folder for k3s's settings
+  ansible.builtin.file:
+    path: /etc/rancher/k3s
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install k3s's settings # before k3s, so it never starts without them
+  ansible.builtin.copy:
+    src: config.yaml
+    dest: /etc/rancher/k3s/config.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Restart k3s
+
+- name: See which version is installed
+  ansible.builtin.command: /usr/local/bin/k3s --version
+  register: k3s_installed
+  changed_when: false # it only looks
+  failed_when: false # not installed yet is fine
+
+- name: Download the installer of that exact version
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/k3s-io/k3s/{{ k3s_version | urlencode }}/install.sh
+    dest: /usr/local/sbin/k3s-install.sh
+    checksum: "{{ k3s_installer_checksum }}" # refused if the file isn't the one we looked at
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install or update k3s # the installer checks the download's checksum itself
+  ansible.builtin.command: /usr/local/sbin/k3s-install.sh
+  environment:
+    INSTALL_K3S_VERSION: "{{ k3s_version }}"
+    INSTALL_K3S_EXEC: server
+  when: k3s_version not in k3s_installed.stdout | default('')
+  changed_when: true
+
+- name: Run k3s, now and after a restart
+  ansible.builtin.systemd_service:
+    name: k3s
+    state: started
+    enabled: true
