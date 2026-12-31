@@ -57,3 +57,11 @@
     name: k3s
     state: started
     enabled: true
+
+- name: Let each project use only its own account numbers # k3s applies what's in this folder by itself
+  ansible.builtin.copy:
+    src: project-accounts.yaml
+    dest: /var/lib/rancher/k3s/server/manifests/project-accounts.yaml
+    owner: root
+    group: root
+    mode: "0600"

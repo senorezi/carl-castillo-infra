@@ -16,9 +16,13 @@ spec:
       labels:
         app: website
     spec:
+      securityContext:
+        runAsUser: 3002 # one of the numbers this project may use
       containers:
         - name: website
           image: ghcr.io/senorezi/past-discounts-web:8ea8de6453322b7d2b87eea150acf96e79b726d6
+          securityContext:
+            allowPrivilegeEscalation: false
           ports:
             - containerPort: 3000
           readinessProbe: # it gets visitors only once this page answers

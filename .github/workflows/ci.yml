@@ -28,7 +28,7 @@ jobs:
       - name: Check the playbook for mistakes
         run: |
           ansible-lint --strict --profile production site.yml
-          shellcheck roles/*/files/*.sh
+          shellcheck roles/*/files/*.sh tests/*.sh
       - name: Make an SSH key for this run
         run: mkdir -p ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/test-key
       - name: Remove the Postgres that GitHub's machine comes with # a new server has none
@@ -111,9 +111,14 @@ jobs:
           fi
           systemctl is-enabled cloudflare-ips.timer
 
-      - name: Check that k3s runs a website
+      - name: Check that a project can only use its own account numbers
         run: |
           for try in $(seq 1 60); do sudo k3s kubectl get nodes 2>/dev/null | grep --quiet ' Ready ' && break; sleep 1; done
+          bash tests/project-accounts.sh
+      - name: Check that k3s runs a website
+        run: |
+          # The checks from here on use the namespace "default", with these two numbers.
+          sudo k3s kubectl annotate namespace default carlcastillo.dev/accounts=3001,3002
           sudo k3s kubectl apply --filename tests/website.yml
           sudo k3s kubectl rollout status deployment/website --timeout 120s
           sudo k3s kubectl get deployments,pods,services
@@ -205,4 +210,5 @@ jobs:
           sudo journalctl --unit k3s --no-pager --lines 60
           sudo k3s kubectl get all --all-namespaces || true
           sudo k3s kubectl describe pods || true
+          sudo k3s kubectl get events || true
           sudo k3s kubectl logs deployment/website-with-data --tail 40 || true

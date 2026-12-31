@@ -1,0 +1,76 @@
+# From carl-castillo-infra: each project may only use its own account numbers.
+#
+# Postgres knows who connects by account number, and a project's own files choose the number
+# its containers run with. Without this rule, one project could read another's data.
+#
+# A project's namespace lists its numbers:   carlcastillo.dev/accounts: "3001,3002"
+# No list means that nothing may run there. The other checks close the ways around the first.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: project-accounts
+spec:
+  failurePolicy: Fail # if the rule can't be checked, refuse
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"] # what `kubectl debug` adds to a running pod
+  variables:
+    - name: accounts
+      expression: namespaceObject.metadata.?annotations[?'carlcastillo.dev/accounts'].orValue('').split(',')
+    - name: podUser
+      expression: object.spec.?securityContext.?runAsUser.orValue(-1)
+    - name: containers
+      expression: >-
+        object.spec.containers
+        + object.spec.?initContainers.orValue([])
+        + object.spec.?ephemeralContainers.orValue([])
+    - name: serverFolders
+      expression: object.spec.?volumes.orValue([]).filter(v, has(v.hostPath))
+  validations:
+    - expression: >-
+        variables.containers.all(c,
+        string(c.?securityContext.?runAsUser.orValue(variables.podUser)) in variables.accounts)
+      messageExpression: >-
+        'runAsUser must be one of this project\'s account numbers: ' + variables.accounts.join(', ')
+    - expression: >-
+        variables.containers.all(c,
+        !c.?securityContext.?allowPrivilegeEscalation.orValue(true)
+        && !c.?securityContext.?privileged.orValue(false)
+        && c.?securityContext.?capabilities.?add.orValue([]).size() == 0)
+      message: containers need allowPrivilegeEscalation set to false, and no extra rights
+    - expression: >-
+        !object.spec.?hostNetwork.orValue(false)
+        && !object.spec.?hostPID.orValue(false)
+        && !object.spec.?hostIPC.orValue(false)
+      message: containers can't join the server's own network or processes
+    - expression: >-
+        variables.containers.all(c, c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0))
+      message: hostPort isn't allowed, because it goes around the firewall
+    - expression: >-
+        variables.serverFolders.all(v, v.hostPath.path == '/run/postgresql')
+      message: the only folder of the server a container may use is /run/postgresql
+    - expression: >-
+        variables.containers.all(c, c.?volumeMounts.orValue([]).all(m,
+        m.?readOnly.orValue(false) || !variables.serverFolders.exists(v, v.name == m.name)))
+      message: /run/postgresql must be mounted with readOnly set to true
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: project-accounts
+spec:
+  policyName: project-accounts
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values: ["kube-system"] # k3s's own programs
