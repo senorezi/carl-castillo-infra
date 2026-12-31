@@ -117,7 +117,9 @@ jobs:
           sudo k3s kubectl apply --filename tests/website.yml
           sudo k3s kubectl rollout status deployment/website --timeout 120s
           sudo k3s kubectl get deployments,pods,services
-          curl --fail --silent --show-error http://127.0.0.1:30001/ | grep --only-matching '<title>[^<]*</title>'
+          # The port opens a moment after the website is ready, so try for up to 30 seconds.
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors \
+            http://127.0.0.1:30001/ | grep --only-matching '<title>[^<]*</title>'
       - name: Check that the website can only be reached through the server
         run: |
           address=$(hostname --all-ip-addresses | cut -d' ' -f1) # this machine's address on the network
