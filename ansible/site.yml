@@ -5,3 +5,4 @@
   become: true # as root, through sudo
   roles:
     - base
+    - postgres

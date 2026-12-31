@@ -1,0 +1,24 @@
+# One Postgres for every project. Each project's databases and accounts come later, with the project.
+
+- name: Install Postgres
+  ansible.builtin.apt:
+    name: postgresql-{{ postgres_version }}
+    state: present
+    install_recommends: false
+  environment:
+    LC_ALL: C.UTF-8 # the first install creates the storage with this: UTF-8, whatever the server's language is
+
+- name: Close Postgres's network port
+  ansible.builtin.copy:
+    src: local-only.conf
+    dest: /etc/postgresql/{{ postgres_version }}/main/conf.d/local-only.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Postgres
+
+- name: Run Postgres, now and after a restart
+  ansible.builtin.systemd_service:
+    name: postgresql
+    state: started
+    enabled: true
