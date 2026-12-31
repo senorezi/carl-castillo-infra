@@ -1,0 +1,11 @@
+# From carl-castillo-infra: k3s's settings.
+
+# Caddy already receives the visitors, so k3s's own web entry stays off.
+disable:
+  - traefik
+  - servicelb
+
+# A port opened for a website (a NodePort) answers only on this server, where Caddy is.
+# Without this it would answer the whole internet: these ports go around the ufw firewall.
+kube-proxy-arg:
+  - nodeport-addresses=127.0.0.0/8
