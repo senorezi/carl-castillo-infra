@@ -1,0 +1,6 @@
+# The project's accounts on the server. A number must never be reused or changed: files and
+# Kubernetes know an account only by its number.
+dividend_tracker_accounts:
+  - { name: dividends, number: 3011 } # the website
+  - { name: dividends-owner, number: 3012 } # owns the tables, and changes them on a deploy
+  - { name: dividends-backup, number: 3013 } # the nightly backup, which runs outside k3s

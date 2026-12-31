@@ -1,0 +1,8 @@
+# From carl-castillo-infra: Dividend Tracker's own space in k3s.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dividend-tracker
+  annotations:
+    # The website and the owner of the tables. Not the backup's: it runs outside k3s.
+    carlcastillo.dev/accounts: "3011,3012"

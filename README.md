@@ -2,7 +2,7 @@
 
 The code that will build the server behind [carlcastillo.dev](https://carlcastillo.dev) and its projects, using Ansible.
 
-**It doesn't manage the server yet.** So far it has the server's base, Postgres, Caddy and k3s, which are tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
+**It doesn't manage the server yet.** So far it has the server's base, Postgres, Caddy, k3s and what the first project needs, Dividend Tracker. All of it is tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
 
 ## Folders
 
@@ -13,6 +13,7 @@ The code that will build the server behind [carlcastillo.dev](https://carlcastil
 | `ansible/roles/postgres/` | The database server that the projects share |
 | `ansible/roles/caddy/` | The web server that passes visitors to each site |
 | `ansible/roles/k3s/` | Kubernetes, which runs the projects' containers |
+| `ansible/roles/dividend_tracker/` | What Dividend Tracker needs from the server |
 | `ansible/tests/` | What the checks run in k3s |
 | `.github/workflows/` | The checks that run on every push |
 
@@ -31,7 +32,7 @@ The code that will build the server behind [carlcastillo.dev](https://carlcastil
 
 ## Postgres
 
-Postgres 18, from Ubuntu's own packages. It has no network port and no passwords: a program on the server connects through a local socket, and Postgres recognizes the account that runs it. Each project's databases and accounts aren't here yet.
+Postgres 18, from Ubuntu's own packages. It has no network port and no passwords: a program on the server connects through a local socket, and Postgres recognizes the account that runs it. Each project's databases and accounts come with its own role.
 
 ## Caddy
 
@@ -40,10 +41,10 @@ Visitors reach Cloudflare, Cloudflare reaches Caddy over HTTPS, and Caddy passes
 - The firewall opens ports 80 and 443 only to Cloudflare's addresses, so nobody can go around it. A script refreshes the list every week.
 - Every site gets the same security headers and daily visitor logs, which are deleted after 7 days.
 - If new settings are wrong, the playbook stops before Caddy reloads, and the sites keep running.
-- Certificates aren't in this repository. They go in `/etc/caddy/certs/` on the server.
+- Certificates aren't in this repository. They're copied by hand to `/etc/caddy/certs/` on the server, once: `carlcastillo.dev.pem` and `carlcastillo.dev-key.pem`. Without them the playbook stops before it changes anything.
 - Caddy comes from its own package repository, so the daily security updates don't include it.
 
-There are no sites here yet. Each comes with its project.
+Each site's file comes with its project's role.
 
 ## k3s
 
@@ -57,19 +58,46 @@ There are no sites here yet. Each comes with its project.
 
 No project runs in it yet.
 
+## Dividend Tracker
+
+Its role prepares the server. The website's own files for k3s will be in [its repository](https://github.com/senorezi/dividend-tracker).
+
+| Part | What it does |
+|---|---|
+| Accounts | One for the website, one that owns the tables, one for the backup |
+| Database | `dividends`, empty. The website's image makes the tables. No other project's account can open it |
+| Backup | Every night at 3:40 AM Eastern, newest 7 kept, on the same server. The website can't open them |
+| Web address | Caddy sends `dividends.carlcastillo.dev` to port 30011, and refuses visitors who try to start the daily price fetch |
+| Space in k3s | The namespace `dividend-tracker`, which may use the account numbers 3011 and 3012 |
+
+Still missing: its secrets (the sign-in and price keys) in k3s, and the timer for the daily price fetch.
+
+## Account numbers
+
+An account's number can't change once it's in use, because files and Kubernetes know the account only by its number.
+
+| Number | Account | Project |
+|---|---|---|
+| 3001–3010 | Kept for its accounts. The tests use 3001 and 3002 | Past Discounts |
+| 3011 | `dividends`, the website | Dividend Tracker |
+| 3012 | `dividends-owner`, which owns the tables | Dividend Tracker |
+| 3013 | `dividends-backup`, which isn't allowed in k3s | Dividend Tracker |
+
 ## How it's tested
 
 On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
 
 1. checks the playbook with `ansible-lint`;
-2. runs the playbook;
+2. runs the playbook, which must stop at once without a certificate, and work with one;
 3. runs it again. The second run must change nothing, which shows that it's safe to repeat;
 4. logs in as `deploy` over SSH and uses `sudo`, then checks the SSH settings, the firewall and the swap file;
 5. checks that Postgres runs, has no network port, and refuses an account that pretends to be another;
 6. visits a small test site through Caddy over HTTPS, and checks that only Cloudflare's addresses can reach the web ports;
 7. runs a website in k3s, and checks that it answers on the server itself but not from outside;
 8. runs Past Discounts' scraper and website in k3s with Postgres and no passwords. The website must be able to read the public database, and must not be able to open the private one, pretend to be the scraper, or change anything;
-9. tries 12 pods that break the rule on account numbers. Each must be refused, for the right reason.
+9. tries 12 pods that break the rule on account numbers. Each must be refused, for the right reason;
+10. runs Dividend Tracker's image in its own space, visits it through Caddy, and tries what each of its accounts can do in Postgres;
+11. makes a backup of Dividend Tracker's database and restores it.
 
 ## Projects on the server
 

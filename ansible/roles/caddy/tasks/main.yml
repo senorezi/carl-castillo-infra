@@ -40,6 +40,15 @@
     group: caddy
     mode: "0750"
 
+- name: Let Caddy read the certificates, and no other account
+  ansible.builtin.file:
+    path: /etc/caddy/certs/{{ item }}
+    state: file
+    owner: root
+    group: caddy
+    mode: "0640"
+  loop: "{{ caddy_certificates | product(['.pem', '-key.pem']) | map('join') | list }}"
+
 - name: Create the folder for the visitor logs
   ansible.builtin.file:
     path: /var/log/caddy
@@ -83,16 +92,22 @@
 
 # --- Caddy's settings ---
 
-- name: Install Caddy's settings
+- name: Install the pieces that every site uses
   ansible.builtin.copy:
-    src: "{{ item }}"
-    dest: /etc/caddy/{{ item }}
+    src: snippets.caddy
+    dest: /etc/caddy/snippets.caddy
     owner: root
     group: root
     mode: "0644"
-  loop:
-    - snippets.caddy
-    - Caddyfile
+  notify: Use Caddy's new settings
+
+- name: Install Caddy's settings
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: /etc/caddy/Caddyfile
+    owner: root
+    group: root
+    mode: "0644"
   notify: Use Caddy's new settings
 
 - name: Run Caddy, now and after a restart

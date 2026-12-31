@@ -105,6 +105,14 @@
     mode: "0644"
   notify: Restart the log service
 
+- name: Install the script that reports a nightly job's result # the projects' jobs use it
+  ansible.builtin.copy:
+    src: healthcheck-ping.sh
+    dest: /usr/local/sbin/healthcheck-ping.sh
+    owner: root
+    group: root
+    mode: "0755"
+
 # --- Swap: disk space used when memory runs out ---
 
 # Prepared under another name, so an interrupted run never leaves a bad swap file.
