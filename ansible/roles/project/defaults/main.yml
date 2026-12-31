@@ -1,2 +1,5 @@
 # The folder with the project's own files. site.yml sets project_folder.
 project_files: "{{ playbook_dir }}/projects/{{ project_folder }}"
+
+# The Git repository that Flux follows. The test inventory has its own.
+project_repository: "{{ project_settings.repository }}"

@@ -38,6 +38,7 @@
     - postgres
     - caddy
     - k3s
+    - flux
 
   tasks: # after the roles above
     - name: Prepare the server for each project

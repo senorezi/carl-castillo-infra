@@ -1,6 +1,7 @@
 # What Dividend Tracker needs from the server. The steps are in roles/project.
 name: dividend-tracker # for its folders, its backup and its space in k3s
 title: Dividend Tracker
+repository: https://github.com/senorezi/dividend-tracker # Flux deploys what its branch "live" says
 
 # A number must never be reused or changed: files and Kubernetes know an account only by its
 # number. The README has the list for all projects.

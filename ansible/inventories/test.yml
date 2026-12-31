@@ -8,4 +8,5 @@ server:
       base_deploy_keys:
         - "{{ lookup('ansible.builtin.file', '~/.ssh/test-key.pub') }}" # made by ci.yml for each run
       caddy_listen_on: 127.0.0.1 # some of GitHub's machines already use port 443 on 127.0.0.2
+      project_repository: http://10.42.0.1:8000/{{ project_settings.name }}.git # on this machine, seen from k3s
       base_swap_file: /swapfile-test # GitHub's machine may already have a /swapfile

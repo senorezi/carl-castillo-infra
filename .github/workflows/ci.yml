@@ -64,6 +64,26 @@ jobs:
           SESSION_SECRET=made-up-and-at-least-32-characters-long
           SETTINGS
           echo 'DIVIDENDS_REFRESH_SECRET=the-first-secret' | sudo tee /etc/dividend-tracker/refresh.env > /dev/null
+      # Flux follows the branch "live" of a project's repository. The checks deploy new versions, so
+      # they need one of their own: Dividend Tracker's files, served from this machine.
+      - name: Copy Dividend Tracker's repo onto the machine
+        uses: actions/checkout@v7
+        with:
+          repository: senorezi/dividend-tracker
+          ref: 40c689a2dfe960d7e9a72444e26a999b9acdf902
+          path: dividend-tracker
+      - name: Make a branch live for the checks
+        run: |
+          git config --global user.name ci && git config --global user.email ci@site.test
+          git init --quiet --bare ~/git/dividend-tracker.git
+          git init --quiet --initial-branch live ~/live && cd ~/live
+          git remote add origin ~/git/dividend-tracker.git
+          mkdir deploy && cp -r "$GITHUB_WORKSPACE/dividend-tracker/deploy/k8s" deploy/
+          cat "$GITHUB_WORKSPACE/ansible/tests/dividend-tracker-no-price-key.yaml" >> deploy/k8s/kustomization.yaml
+          sed --in-place 's/newTag:.*/newTag: 5e1389dc54c80e999494e8b80e4d6542e4e607e3/' deploy/k8s/kustomization.yaml # a version with an image
+          git add . && git commit --quiet --message 'The first version' && git push --quiet --set-upstream origin live
+          nohup python "$GITHUB_WORKSPACE/ansible/tests/git-server.py" ~/git 8000 > ~/git-server.txt 2>&1 &
+          sudo ufw allow from 10.42.0.0/16 to any port 8000 proto tcp # k3s's containers
       - name: Set up the machine
         run: ansible-playbook --inventory inventories/test.yml site.yml
       - name: Run it again, which must change nothing
@@ -233,23 +253,17 @@ jobs:
           test "$(sudo k3s kubectl get pods --output jsonpath='{.items[*].status.containerStatuses[*].restartCount}' | tr -d ' 0')" = ''
 
       # Dividend Tracker, with the accounts, database, address and space that the playbook made.
-      - name: Copy Dividend Tracker's repo onto the machine # for its Kubernetes files, and the script that checks rights
-        uses: actions/checkout@v7
-        with:
-          repository: senorezi/dividend-tracker
-          ref: 5e1389dc54c80e999494e8b80e4d6542e4e607e3 # the version to test: its files, and the image built from them
-          path: dividend-tracker
-      - name: Run Dividend Tracker in its own space
+      - name: Check that Flux deployed Dividend Tracker
         run: |
           accounts=$(sudo k3s kubectl get namespace dividend-tracker \
             --output jsonpath='{.metadata.annotations.carlcastillo\.dev/accounts}')
           echo "account numbers it may use: $accounts"
           test "$accounts" = 3011,3012
-          version=$(git -C ../dividend-tracker rev-parse HEAD) # images are named by their commit
-          sed --in-place "s/newTag: not-set/newTag: $version/" ../dividend-tracker/deploy/k8s/kustomization.yaml
-          sudo k3s kubectl apply --kustomize tests/dividend-tracker
-          sudo k3s kubectl get deployments,cronjobs --namespace dividend-tracker --output wide | grep --only-matching "dividend-tracker-web:$version"
-          sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
+          # Nobody starts this deploy: Flux finds the branch by itself.
+          sudo k3s kubectl wait kustomization/dividend-tracker --namespace dividend-tracker --for=condition=ready --timeout=180s
+          sudo k3s kubectl get gitrepositories,kustomizations,deployments,cronjobs --namespace dividend-tracker
+          sudo k3s kubectl get deployment website --namespace dividend-tracker --output yaml |
+            grep --only-matching 'dividend-tracker-web:5e1389dc54c80e999494e8b80e4d6542e4e607e3' | sort --unique
           for step in tables rights; do # what ran before the website
             sudo k3s kubectl logs --namespace dividend-tracker deployment/website --container "$step"
           done
@@ -265,8 +279,18 @@ jobs:
           status=$(visit --request POST --output /dev/null --write-out '%{http_code}' https://dividends.carlcastillo.dev/api/refresh)
           echo "a visitor who tries to start the daily fetch gets $status"
           test "$status" = 404
-      - name: Check that visitors notice nothing when a new version arrives
+      - name: Check a deploy, a broken version and a rollback, while visitors keep coming
         run: |
+          kubectl() { sudo k3s kubectl --namespace dividend-tracker "$@"; }
+          flux() { sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml flux --namespace dividend-tracker "$@"; }
+          running() { # waits until the deployment has this text in it
+            for try in $(seq 1 100); do
+              if kubectl get deployment website --output yaml | grep --quiet --fixed-strings "$1"; then return; fi
+              sleep 1
+            done
+            echo "never happened: $1"
+            exit 1
+          }
           visits() { # asks for the page over and over, and writes down each answer
             while [ ! -e stop ]; do
               curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}\n' --cacert carlcastillo.dev.pem \
@@ -275,25 +299,77 @@ jobs:
             done > answers.txt
           }
           visits &
-          sudo k3s kubectl rollout restart --namespace dividend-tracker deployment/website
-          sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
+
+          echo "== a new version: only a push, and Flux must notice it"
+          sed --in-place 's/newTag:.*/newTag: 40c689a2dfe960d7e9a72444e26a999b9acdf902/' ~/live/deploy/k8s/kustomization.yaml
+          git -C ~/live commit --quiet --all --message 'The next version' && git -C ~/live push --quiet
+          running 'dividend-tracker-web:40c689a2dfe960d7e9a72444e26a999b9acdf902'
+          kubectl rollout status deployment/website --timeout=120s
           sleep 8 # until the old copy is gone
 
-          # A broken version: this one can't open its database.
-          sudo k3s kubectl set env --namespace dividend-tracker deployment/website --containers=website \
-            'DIVIDENDS_DATABASE_URL=postgresql:///nothing?host=/run/postgresql&user=dividends'
-          if sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=30s; then
+          echo "== a broken version, which can't open its database"
+          sed --in-place 's|/dividends?\(.*\)user=dividends$|/nothing?\1user=dividends|' ~/live/deploy/k8s/website.yaml
+          git -C ~/live commit --quiet --all --message 'A broken version' && git -C ~/live push --quiet
+          flux reconcile source git dividend-tracker # look now, to save a minute
+          running '/nothing?'
+          if kubectl rollout status deployment/website --timeout=30s; then
             echo "the broken version counts as working"
             exit 1
           fi
-          sudo k3s kubectl get pods --namespace dividend-tracker
-          sudo k3s kubectl rollout undo --namespace dividend-tracker deployment/website
-          sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
+          kubectl get pods
+
+          echo "== the rollback: revert the commit"
+          git -C ~/live revert --no-edit HEAD > /dev/null && git -C ~/live push --quiet
+          flux reconcile kustomization dividend-tracker --with-source --timeout=3m
+          kubectl get deployment website --output yaml | grep --quiet '/dividends?.*user=dividends$'
+          kubectl rollout status deployment/website --timeout=120s
+
           touch stop
           wait
           echo "how many visits got which answer:"
           sort answers.txt | uniq --count
           test "$(sort --unique answers.txt)" = 200
+      - name: Check what a project can't do through its repository
+        run: |
+          kubectl() { sudo k3s kubectl --namespace dividend-tracker "$@"; }
+          flux() { sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml flux --namespace dividend-tracker "$@"; }
+          can() { kubectl auth can-i "$@" --as=system:serviceaccount:dividend-tracker:flux || true; }
+          test "$(can patch deployments)" = yes # or the answers below mean nothing
+          for try in 'patch namespaces' 'get secrets' 'create rolebindings' 'patch kustomizations' \
+            'create pods --namespace=default' 'patch deployments --namespace=flux-system'; do
+            # shellcheck disable=SC2086 # each has several words
+            answer=$(can $try 2>/dev/null)
+            echo "$try: $answer"
+            test "$answer" = no
+          done
+
+          # For real: its files give it Past Discounts' account number.
+          cat > ~/live/deploy/k8s/more-accounts.yaml <<'FILE'
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: dividend-tracker
+            annotations:
+              carlcastillo.dev/accounts: "3001,3011,3012"
+          FILE
+          sed --in-place 's/^resources:/resources:\n  - more-accounts.yaml/' ~/live/deploy/k8s/kustomization.yaml
+          git -C ~/live add . && git -C ~/live commit --quiet --message 'More accounts' && git -C ~/live push --quiet
+          if flux reconcile kustomization dividend-tracker --with-source --timeout=1m; then
+            echo "a project can change its own list of accounts"
+            exit 1
+          fi
+          kubectl get kustomization dividend-tracker --output jsonpath='{.status.conditions[?(@.type=="Ready")].message}' |
+            grep 'forbidden'
+          kubectl get namespace dividend-tracker --output yaml | grep 'accounts: 3011,3012'
+          git -C ~/live revert --no-edit HEAD > /dev/null && git -C ~/live push --quiet
+          flux reconcile kustomization dividend-tracker --with-source --timeout=3m
+      - name: Check that Flux can read the real repository # only read: nothing is deployed from it
+        run: |
+          flux() { sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml flux --namespace dividend-tracker "$@"; }
+          address=$(sed -n 's/^repository: \([^ ]*\).*/\1/p' projects/dividend_tracker/project.yml)
+          flux create source git real --url="$address" --branch=live --interval=1h
+          flux get sources git real
+          flux delete source git real --silent
       - name: Check that the website got the secrets # with them, sign-in is on and sends you to Google
         run: |
           curl --silent --show-error --output /dev/null --write-out '%{redirect_url}\n' \
@@ -310,6 +386,11 @@ jobs:
           ansible-playbook --inventory inventories/test.yml site.yml | tee third-run.txt
           grep --quiet 'changed=2 ' third-run.txt # the copy in k3s, and the website's restart
           sudo k3s kubectl rollout status --namespace dividend-tracker deployment/website --timeout=120s
+          # Flux undoes changes made by hand. It must leave this restart alone.
+          restarted() { sudo k3s kubectl get deployment website --namespace dividend-tracker --output yaml | grep 'restartedAt:'; }
+          before=$(restarted)
+          sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml flux --namespace dividend-tracker reconcile kustomization dividend-tracker
+          test "$(restarted)" = "$before"
       # The daily job, with the changed secret. The website has no key for the prices here, so the
       # fetch must fail, and the website must save why. That also shows that it can write.
       # The job starts while the website is off, as after a server restart, so it must wait for it.
@@ -317,13 +398,15 @@ jobs:
         working-directory: /
         run: |
           kubectl() { sudo k3s kubectl --namespace dividend-tracker "$@"; }
+          flux() { sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml flux --namespace dividend-tracker "$@"; }
           kubectl get cronjobs
+          flux suspend kustomization dividend-tracker # or it turns the website on again too early
           kubectl scale deployment/website --replicas=0
           kubectl wait --for=delete pod --selector app=website --timeout=60s
           kubectl create job --from=cronjob/price-fetch try-now
           kubectl wait --for=jsonpath='{.status.phase}'=Running pod --selector job-name=try-now --timeout=60s
           sleep 5
-          kubectl scale deployment/website --replicas=1
+          flux resume kustomization dividend-tracker # Flux sees that the website is off, and puts it back
           kubectl wait --for=condition=failed job/try-now --timeout=60s
           kubectl logs job/try-now | grep "502: .*MASSIVE_API_KEY isn't set"
           sudo -u dividends psql --tuples-only --no-align dividends \
@@ -361,4 +444,8 @@ jobs:
           sudo k3s kubectl logs deployment/website-with-data --tail 40 || true
           sudo k3s kubectl describe pods --namespace dividend-tracker || true
           sudo k3s kubectl logs --namespace dividend-tracker deployment/website --all-containers --tail 40 || true
+          sudo k3s kubectl describe gitrepositories,kustomizations --namespace dividend-tracker || true
+          sudo k3s kubectl logs --namespace flux-system deployment/source-controller --tail 40 || true
+          sudo k3s kubectl logs --namespace flux-system deployment/kustomize-controller --tail 40 || true
+          tail --lines 40 ~/git-server.txt || true
           sudo journalctl --unit dividend-tracker-backup --no-pager --lines 40

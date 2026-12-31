@@ -1,0 +1,78 @@
+# From carl-castillo-infra: lets Flux deploy {{ project_settings.title }}.
+
+# Who Flux acts as when it applies the project's files. Whatever they say, it can change only
+# what's listed here, inside the project's own space. Not the space itself: that would let a
+# project give itself another one's account numbers.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flux
+  namespace: {{ project_settings.name }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: flux
+  namespace: {{ project_settings.name }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # To see whether a new version works.
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: flux
+  namespace: {{ project_settings.name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: flux
+subjects:
+  - kind: ServiceAccount
+    name: flux
+    namespace: {{ project_settings.name }}
+---
+# "Look at the branch live every minute." The repository is public, so there's no key.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: {{ project_settings.name }}
+  namespace: {{ project_settings.name }}
+spec:
+  url: {{ project_repository }}
+  ref:
+    branch: live
+  interval: 1m
+---
+# "Make k3s match the files in deploy/k8s."
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: {{ project_settings.name }}
+  namespace: {{ project_settings.name }}
+spec:
+  sourceRef:
+    kind: GitRepository
+    name: {{ project_settings.name }}
+  path: ./deploy/k8s
+  serviceAccountName: flux
+  interval: 10m # how often it puts back what was changed by hand
+  retryInterval: 1m
+  prune: true # what's removed from the files is removed from k3s
+  wait: true # a version counts as deployed once it works
+  timeout: 3m
