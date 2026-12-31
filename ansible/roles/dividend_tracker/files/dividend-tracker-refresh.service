@@ -12,6 +12,10 @@ Type=oneshot
 # An account that exists only while this runs: it gets this one secret and nothing else.
 DynamicUser=true
 EnvironmentFile=/etc/dividend-tracker/refresh.env
+# Wait up to about 5 minutes for the website. It may still be starting after a server restart,
+# and just after a deploy the port can still lead to the old copy, which no longer answers.
+ExecStartPre=/usr/bin/curl --fail --silent --show-error --output /dev/null --max-time 5 --retry 150 --retry-delay 2 --retry-all-errors http://127.0.0.1:30011/
+# The fetch itself is tried once: each one uses Massive's limited calls.
 # The secret goes to curl on stdin (printf is a shell builtin), so it never shows in the
 # process list. $$ is a literal $ for the shell; systemd would expand a single one.
 # The job fails when the website answers with an error: 502 when the fetch failed, 409 if
