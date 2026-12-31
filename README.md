@@ -52,6 +52,7 @@ There are no sites here yet. Each comes with its project.
 - **Caddy stays in front.** k3s's own web entry is turned off. A website in k3s gets a port that answers only on the server itself, where Caddy is.
 - **The control port is closed to the internet.** Only containers can reach it.
 - **Postgres stays outside k3s,** because containers are replaced on every deploy and the data must not be. A container gets the folder with Postgres's socket and runs with the number of its account on the server, so Postgres recognizes it as it would any other program. No passwords.
+- **Each project may only use its own account numbers.** Postgres knows who connects by account number, and a project's own files choose the number, so Kubernetes refuses a pod with another project's. A project's namespace lists its numbers. The rule is `ansible/roles/k3s/files/project-accounts.yaml`; it also refuses root, extra rights, and every folder of the server except the one with Postgres's socket.
 - **The version is fixed** in `ansible/roles/k3s/defaults/main.yml`, with the installer's checksum. Updating it is a pull request.
 
 No project runs in it yet.
@@ -67,7 +68,8 @@ On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
 5. checks that Postgres runs, has no network port, and refuses an account that pretends to be another;
 6. visits a small test site through Caddy over HTTPS, and checks that only Cloudflare's addresses can reach the web ports;
 7. runs a website in k3s, and checks that it answers on the server itself but not from outside;
-8. runs Past Discounts' scraper and website in k3s with Postgres and no passwords. The website must be able to read the public database, and must not be able to open the private one, pretend to be the scraper, or change anything.
+8. runs Past Discounts' scraper and website in k3s with Postgres and no passwords. The website must be able to read the public database, and must not be able to open the private one, pretend to be the scraper, or change anything;
+9. tries 12 pods that break the rule on account numbers. Each must be refused, for the right reason.
 
 ## Projects on the server
 
