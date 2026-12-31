@@ -78,6 +78,7 @@ jobs:
           echo "$refused"
           grep --quiet 'Peer authentication failed' <<< "$refused"
       # No project is here yet, so visit a small site made for the test, with its own certificate.
+      # It uses only 127.0.0.1: some of GitHub's machines run a proxy of their own on 127.0.0.2:443.
       - name: Check that Caddy serves a site
         run: |
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
@@ -85,6 +86,7 @@ jobs:
           sudo install -o root -g caddy -m 640 site.pem site-key.pem /etc/caddy/certs/
           sudo tee /etc/caddy/sites/test.caddy > /dev/null <<'SITE'
           site.test {
+            bind 127.0.0.1
             tls /etc/caddy/certs/site.pem /etc/caddy/certs/site-key.pem
             import security_headers
             import access_log test
@@ -108,3 +110,7 @@ jobs:
             exit 1
           fi
           systemctl is-enabled cloudflare-ips.timer
+
+      - name: Show the services' logs
+        if: failure()
+        run: sudo journalctl --unit caddy --unit 'postgresql*' --unit ssh --no-pager --lines 60
