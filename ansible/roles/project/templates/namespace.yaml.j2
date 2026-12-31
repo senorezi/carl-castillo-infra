@@ -1,0 +1,8 @@
+# From carl-castillo-infra: {{ project_settings.title }}'s own space in k3s.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ project_settings.name }}
+  annotations:
+    # The account numbers its containers may use.
+    carlcastillo.dev/accounts: "{{ project_settings.accounts | selectattr('in_k3s') | map(attribute='number') | join(',') }}"

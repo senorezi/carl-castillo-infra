@@ -1,8 +1,13 @@
 # Everything the server should have. Ansible only changes what isn't like this yet,
-# so it's safe to run again. Each role is a folder in roles/.
+# so it's safe to run again. Each role is a folder in roles/, with steps. Each project is a
+# folder in projects/, with its own values for the steps in roles/project.
 - name: Set up the server
   hosts: server
   become: true # as root, through sudo
+  vars:
+    projects:
+      - dividend_tracker
+
   # Before anything changes: stopping halfway would skip the reloads that come at the end.
   pre_tasks:
     - name: Look for the certificates
@@ -20,27 +25,24 @@
       loop_control:
         label: "{{ item.item }}"
 
-    # grep --quiet prints nothing, so no secret ends up in a log.
-    - name: Look for Dividend Tracker's secrets
-      ansible.builtin.command: grep --quiet "^{{ item.name }}=[^\"']" /etc/dividend-tracker/{{ item.file }}
-      loop: "{{ dividend_tracker_settings }}"
+    - name: Check each project's secrets
+      ansible.builtin.include_role:
+        name: project
+        tasks_from: check
+      loop: "{{ projects }}"
       loop_control:
-        label: "{{ item.name }}"
-      register: site_secrets
-      changed_when: false # it only looks
-      failed_when: false # the next task says what's missing
+        loop_var: project_folder
 
-    - name: Stop if a secret isn't on the server
-      ansible.builtin.assert:
-        that: item.rc == 0
-        fail_msg: Set {{ item.item.name }} in /etc/dividend-tracker/{{ item.item.file }} on the server first, without quotes. It must not go in the repository.
-        quiet: true
-      loop: "{{ site_secrets.results }}"
-      loop_control:
-        label: "{{ item.item.name }}"
   roles:
     - base
     - postgres
     - caddy
     - k3s
-    - dividend_tracker
+
+  tasks: # after the roles above
+    - name: Prepare the server for each project
+      ansible.builtin.include_role:
+        name: project
+      loop: "{{ projects }}"
+      loop_control:
+        loop_var: project_folder

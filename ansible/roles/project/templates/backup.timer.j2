@@ -1,0 +1,10 @@
+# From carl-castillo-infra. A run missed while the server was off happens as soon as it's back.
+[Unit]
+Description={{ project_settings.title }}: nightly database backup
+
+[Timer]
+OnCalendar=*-*-* {{ project_settings.backup.time }}:00 America/New_York
+Persistent=true
+
+[Install]
+WantedBy=timers.target

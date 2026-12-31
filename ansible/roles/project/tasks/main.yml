@@ -1,0 +1,162 @@
+# What every project needs from the server: accounts, a database, a nightly backup, its own
+# jobs, its web address, and its space in k3s with its secrets. The values come from the
+# project's folder in projects/. The website itself isn't here: its own repository has that.
+
+- name: Read the project's settings
+  ansible.builtin.include_vars:
+    file: "{{ project_files }}/project.yml"
+    name: project_settings
+
+# --- Accounts. Postgres recognizes each by its number, also from a container ---
+
+- name: Create the groups
+  ansible.builtin.group:
+    name: "{{ item.name }}"
+    gid: "{{ item.number }}"
+    system: true
+  loop: "{{ project_settings.accounts }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Create the accounts # programs use them; nobody can log in as one
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    uid: "{{ item.number }}"
+    group: "{{ item.name }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+  loop: "{{ project_settings.accounts }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# --- The database, still empty: the project's image makes the tables ---
+
+- name: Create the database and what each account may do
+  ansible.builtin.command:
+    cmd: runuser -u postgres -- psql --no-psqlrc --set=ON_ERROR_STOP=1
+    chdir: / # the postgres account can't open every folder
+    stdin: "{{ lookup('ansible.builtin.file', project_files + '/database.sql') }}"
+  register: project_database
+  changed_when: "'CREATE' in project_database.stdout" # psql prints it only when it made something
+
+# --- The nightly backup, and the project's own jobs ---
+
+- name: Create the project's folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    # Settings and secrets, put there by hand.
+    - { path: "/etc/{{ project_settings.name }}", owner: root, mode: "0700" }
+    - { path: "/var/lib/{{ project_settings.name }}", owner: root, mode: "0755" }
+    # Closed to the website.
+    - { path: "/var/lib/{{ project_settings.name }}/backups", owner: "{{ project_settings.backup.account }}", mode: "0700" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install the backup script # the same one for every project
+  ansible.builtin.copy:
+    src: backup-database.sh
+    dest: /usr/local/sbin/backup-database.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the backup's service and its timer
+  ansible.builtin.template:
+    src: backup.{{ item }}.j2
+    dest: /etc/systemd/system/{{ project_settings.name }}-backup.{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - service
+    - timer
+
+- name: Install the project's own jobs
+  ansible.builtin.copy:
+    src: "{{ project_files }}/{{ item.0 }}.{{ item.1 }}"
+    dest: /etc/systemd/system/{{ item.0 }}.{{ item.1 }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ project_settings.jobs | product(['service', 'timer']) | list }}"
+
+- name: Start the timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}.timer"
+    state: started
+    enabled: true
+    daemon_reload: true
+  loop: "{{ [project_settings.name + '-backup'] + project_settings.jobs }}"
+
+# --- The web address and the space in k3s ---
+
+- name: Tell Caddy where the website is
+  ansible.builtin.copy:
+    src: "{{ project_files }}/{{ project_settings.name }}.caddy"
+    dest: /etc/caddy/sites/{{ project_settings.name }}.caddy
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Use Caddy's new settings
+
+- name: Create the project's space in k3s # k3s applies what's in this folder by itself
+  ansible.builtin.template:
+    src: namespace.yaml.j2
+    dest: /var/lib/rancher/k3s/server/manifests/{{ project_settings.name }}.yaml
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Wait until k3s has made it
+  ansible.builtin.command: k3s kubectl get namespace {{ project_settings.name }}
+  register: project_namespace
+  until: project_namespace.rc == 0
+  retries: 60
+  delay: 2 # seconds
+  changed_when: false # it only looks
+
+# --- The secrets. They're in files on the server, and never in this repository ---
+
+- name: Let only root read the secrets
+  ansible.builtin.file:
+    path: /etc/{{ project_settings.name }}/{{ item }}
+    state: file
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ project_settings.secrets | map(attribute='file') | unique | list }}"
+
+# "create --dry-run" only turns the files into a Kubernetes Secret, and "apply" saves it if
+# something in it is new. Neither prints a value.
+- name: Copy the secrets into the project's space in k3s
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      k3s kubectl create secret generic website-settings --namespace {{ project_settings.name }} \
+      {% for file in project_settings.secrets | map(attribute='file') | unique %}
+        --from-env-file=/etc/{{ project_settings.name }}/{{ file }} \
+      {% endfor %}
+        --dry-run=client --output yaml | k3s kubectl apply --filename -
+    executable: /bin/bash
+  register: project_secret
+  changed_when: "'unchanged' not in project_secret.stdout"
+
+- name: See whether the website runs # not before its first deploy
+  ansible.builtin.command: >-
+    k3s kubectl get deployment website --namespace {{ project_settings.name }} --ignore-not-found --output name
+  register: project_website
+  changed_when: false # it only looks
+
+# Here and not in a handler: a handler runs once at the end, whichever projects changed.
+- name: Restart the website if a secret changed # it keeps the settings it started with
+  ansible.builtin.command: k3s kubectl rollout restart deployment/website --namespace {{ project_settings.name }}
+  when:
+    - "'unchanged' not in project_secret.stdout"
+    - project_website.stdout | length > 0
+  changed_when: true

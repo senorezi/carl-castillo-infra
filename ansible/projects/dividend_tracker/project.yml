@@ -1,0 +1,29 @@
+# What Dividend Tracker needs from the server. The steps are in roles/project.
+name: dividend-tracker # for its folders, its jobs and its space in k3s
+title: Dividend Tracker
+
+# A number must never be reused or changed: files and Kubernetes know an account only by its
+# number. The README has the list for all projects.
+accounts:
+  - { name: dividends, number: 3011, in_k3s: true } # the website
+  - { name: dividends-owner, number: 3012, in_k3s: true } # owns the tables, and changes them on a deploy
+  - { name: dividends-backup, number: 3013, in_k3s: false } # the nightly backup, which runs outside k3s
+
+backup:
+  account: dividends-backup
+  database: dividends
+  count: holdings # the table whose rows the log mentions, so an empty backup is noticed
+  time: "03:40" # Eastern
+
+# Jobs that only this project has: NAME.service and NAME.timer in this folder.
+jobs:
+  - dividend-tracker-refresh # fetches the prices
+
+# What the owner's own files in /etc/dividend-tracker/ must hold before the playbook runs.
+secrets:
+  - { name: MASSIVE_API_KEY, file: web.env } # for the prices
+  - { name: GOOGLE_CLIENT_ID, file: web.env } # sign-in, with the next three
+  - { name: GOOGLE_CLIENT_SECRET, file: web.env }
+  - { name: AUTH_ALLOWED_EMAIL, file: web.env }
+  - { name: SESSION_SECRET, file: web.env }
+  - { name: DIVIDENDS_REFRESH_SECRET, file: refresh.env } # lets the timer start the price fetch
