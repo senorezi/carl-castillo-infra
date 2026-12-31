@@ -5,3 +5,6 @@ server:
     this-machine:
       ansible_connection: local # no SSH
       ansible_python_interpreter: /usr/bin/python3 # Ubuntu's own, which can use apt
+      base_deploy_keys:
+        - "{{ lookup('ansible.builtin.file', '~/.ssh/test-key.pub') }}" # made by ci.yml for each run
+      base_swap_file: /swapfile-test # GitHub's machine may already have a /swapfile

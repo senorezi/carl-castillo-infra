@@ -22,12 +22,37 @@ jobs:
         with:
           python-version: "3.14"
       - name: Install Ansible
-        run: python -m pip install --quiet -r requirements.txt
+        run: |
+          python -m pip install --quiet -r requirements.txt
+          ansible-galaxy collection install -r requirements.yml
       - name: Check the playbook for mistakes
         run: ansible-lint --strict --profile production site.yml
+      - name: Make an SSH key for this run
+        run: mkdir -p ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/test-key
       - name: Set up the machine
         run: ansible-playbook --inventory inventories/test.yml site.yml
       - name: Run it again, which must change nothing
         run: |
           ansible-playbook --inventory inventories/test.yml site.yml | tee second-run.txt
           grep --quiet 'changed=0 ' second-run.txt
+
+      # The settings are only worth something if they work. The first check is the important
+      # one: if it fails, the playbook would lock us out of a real server.
+      - name: Check that deploy can log in and use sudo
+        run: |
+          user=$(ssh -i ~/.ssh/test-key -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+            deploy@localhost sudo --non-interactive whoami)
+          echo "deploy became: $user"
+          test "$user" = root
+      - name: Check that passwords and root's login are off
+        run: |
+          sudo sshd -T > ssh-settings.txt
+          for setting in 'permitrootlogin no' 'passwordauthentication no' 'kbdinteractiveauthentication no'; do
+            grep --line-regexp "$setting" ssh-settings.txt
+          done
+      - name: Check the firewall and the swap file
+        run: |
+          sudo ufw status verbose | tee firewall.txt
+          grep --quiet 'Status: active' firewall.txt
+          grep --quiet 'deny (incoming)' firewall.txt
+          swapon --show | grep /swapfile-test

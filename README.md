@@ -2,14 +2,28 @@
 
 The code that will build the server behind [carlcastillo.dev](https://carlcastillo.dev) and its projects, using Ansible.
 
-**It doesn't manage the server yet.** So far it has one small playbook, which is tested on GitHub's temporary machines.
+**It doesn't manage the server yet.** So far it has the server's base, which is tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
 
 ## Folders
 
 | Folder | What |
 |---|---|
-| `ansible/` | `site.yml` says what the server should have. `inventories/` says which machine to set up. |
+| `ansible/` | `site.yml` lists the roles the server gets. `inventories/` says which machine to set up, and its settings. |
+| `ansible/roles/base/` | What every server needs before any project |
 | `.github/workflows/` | The checks that run on every push |
+
+## The base
+
+| Part | What it does |
+|---|---|
+| Account | `deploy`, which logs in with an SSH key and can use `sudo` |
+| SSH | Keys only. No passwords, and root can't log in. `fail2ban` blocks addresses that keep failing |
+| Firewall | Only SSH is open |
+| Updates | Security updates are installed every day. It doesn't restart the server by itself |
+| Logs | Service logs are deleted after 14 days |
+| Swap | A 2 GB file, used only when memory is short |
+
+`base_deploy_keys` must hold at least one public SSH key. Without it the playbook stops before it changes anything, because turning off passwords would lock everyone out.
 
 ## How it's tested
 
@@ -17,7 +31,8 @@ On every push, GitHub Actions starts an empty Ubuntu machine and:
 
 1. checks the playbook with `ansible-lint`;
 2. runs the playbook;
-3. runs it again. The second run must change nothing, which shows that it's safe to repeat.
+3. runs it again. The second run must change nothing, which shows that it's safe to repeat;
+4. logs in as `deploy` over SSH and uses `sudo`, then checks the SSH settings, the firewall and the swap file.
 
 ## Projects on the server
 

@@ -1,0 +1,142 @@
+# What every server needs before any project: a way in, a firewall, updates and swap.
+
+- name: Stop if no SSH key was given
+  ansible.builtin.assert:
+    that: base_deploy_keys | length > 0
+    fail_msg: Set base_deploy_keys in the inventory. Without a key, turning off passwords would lock everyone out.
+    quiet: true
+
+- name: Install the packages
+  ansible.builtin.apt:
+    name:
+      - fail2ban # blocks addresses that keep failing to log in
+      - ncdu # shows what fills the disk
+      - openssh-server
+      - ufw # the firewall
+      - unattended-upgrades
+    state: present
+    update_cache: true
+    cache_valid_time: 3600 # seconds before it asks Ubuntu for a new package list
+
+# --- The account you log in with ---
+
+- name: Create the deploy account
+  ansible.builtin.user:
+    name: deploy
+    shell: /bin/bash
+
+- name: Let the SSH keys log in as deploy
+  ansible.posix.authorized_key:
+    user: deploy
+    key: "{{ base_deploy_keys | join('\n') }}"
+    exclusive: true # a key removed from the inventory is removed here too
+
+- name: Let deploy use sudo without a password # it has none
+  ansible.builtin.copy:
+    content: "deploy ALL=(ALL) NOPASSWD: ALL\n"
+    dest: /etc/sudoers.d/deploy
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s # a broken sudo file would break sudo itself
+
+# --- SSH: keys only. After the account above, so there's always a way in ---
+
+- name: Run SSH, now and after a restart
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: started
+    enabled: true
+
+- name: Turn off passwords and root's login
+  ansible.builtin.copy:
+    src: 00-keys-only.conf
+    dest: /etc/ssh/sshd_config.d/00-keys-only.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload SSH
+
+- name: Run fail2ban, now and after a restart
+  ansible.builtin.systemd_service:
+    name: fail2ban
+    state: started
+    enabled: true
+
+# --- Firewall: SSH only. The web ports are opened with Caddy ---
+
+- name: Allow SSH through the firewall
+  community.general.ufw:
+    rule: allow
+    port: "22"
+    proto: tcp
+
+- name: Block everything else from outside
+  community.general.ufw:
+    state: enabled
+    policy: deny
+    direction: incoming
+
+# --- Updates and logs ---
+
+- name: Install security updates every day
+  ansible.builtin.copy:
+    src: 20auto-upgrades
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create the folder for the log settings
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Keep service logs for 14 days
+  ansible.builtin.copy:
+    src: retention.conf
+    dest: /etc/systemd/journald.conf.d/retention.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the log service
+
+# --- Swap: disk space used when memory runs out ---
+
+# Prepared under another name, so an interrupted run never leaves a bad swap file.
+- name: Create the swap file
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      rm -f {{ base_swap_file }}.new
+      umask 077
+      fallocate -l {{ base_swap_size }} {{ base_swap_file }}.new
+      mkswap {{ base_swap_file }}.new
+      mv {{ base_swap_file }}.new {{ base_swap_file }}
+    creates: "{{ base_swap_file }}" # skipped when the file exists
+
+- name: See which swap is in use
+  ansible.builtin.command: swapon --show=NAME --noheadings
+  register: base_swap_in_use
+  changed_when: false # it only looks
+
+- name: Use the swap file
+  ansible.builtin.command: swapon {{ base_swap_file }}
+  when: base_swap_file not in base_swap_in_use.stdout_lines
+  changed_when: true
+
+- name: Use the swap file after a restart too
+  ansible.builtin.lineinfile:
+    path: /etc/fstab
+    regexp: ^{{ base_swap_file | regex_escape }}\s
+    line: "{{ base_swap_file }} none swap sw 0 0"
+
+- name: Use swap only when memory is short
+  ansible.posix.sysctl:
+    name: vm.swappiness
+    value: "10"
+    sysctl_file: /etc/sysctl.d/90-swappiness.conf

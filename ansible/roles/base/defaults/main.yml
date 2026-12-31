@@ -1,0 +1,7 @@
+# Settings an inventory can change.
+
+# The public SSH keys that may log in as deploy. Required: without one, nobody could log in.
+base_deploy_keys: []
+
+base_swap_file: /swapfile
+base_swap_size: 2G
