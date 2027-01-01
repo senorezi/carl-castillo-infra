@@ -58,8 +58,6 @@ Each site's file is in its project's folder.
 - **Each project may only use its own account numbers.** Postgres knows who connects by account number, and a project's own files choose the number, so Kubernetes refuses a pod with another project's. A project's namespace lists its numbers. The rule is `ansible/roles/k3s/files/project-accounts.yaml`; it also refuses root, extra rights, and every folder of the server except the one with Postgres's socket.
 - **The version is fixed** in `ansible/roles/k3s/defaults/main.yml`, with the installer's checksum. Updating it is a pull request.
 
-No project runs in it yet.
-
 ## Flux
 
 [Flux](https://fluxcd.io) runs in k3s and deploys the projects. Every minute it looks at the branch `live` of each project's repository, and makes k3s match the files in its `deploy/k8s/` folder.
