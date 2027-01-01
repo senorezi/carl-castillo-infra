@@ -1,0 +1,78 @@
+# Flux follows each project's Git repository and changes what runs in k3s to match it. This
+# installs Flux itself. What it follows comes with each project, in roles/project.
+
+- name: Download Flux's tool, in that exact version
+  ansible.builtin.get_url:
+    url: https://github.com/fluxcd/flux2/releases/download/v{{ flux_version }}/flux_{{ flux_version }}_linux_amd64.tar.gz
+    dest: /usr/local/src/flux_{{ flux_version }}.tar.gz
+    checksum: "{{ flux_checksum }}" # refused if the file isn't the one we looked at
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the tool # also to look at Flux by hand: sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml flux get all -A
+  ansible.builtin.unarchive:
+    src: /usr/local/src/flux_{{ flux_version }}.tar.gz
+    dest: /usr/local/bin
+    remote_src: true # it's already on the server
+    include:
+      - flux
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the folder for Flux's files
+  ansible.builtin.file:
+    path: /etc/flux
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Only the two parts we need: one reads Git, the other applies the files.
+- name: Ask the tool for Flux's own Kubernetes files
+  ansible.builtin.command: >-
+    /usr/local/bin/flux install --version=v{{ flux_version }}
+    --components=source-controller,kustomize-controller --export
+  register: flux_install
+  changed_when: false # it only prints them
+
+- name: Save them
+  ansible.builtin.copy:
+    content: "{{ flux_install.stdout }}\n"
+    dest: /etc/flux/install.yaml
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install our changes to them
+  ansible.builtin.copy:
+    src: kustomization.yaml
+    dest: /etc/flux/kustomization.yaml
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Put both together
+  ansible.builtin.command: k3s kubectl kustomize /etc/flux
+  register: flux_files
+  changed_when: false # it only prints them
+
+- name: Install Flux in k3s # k3s applies what's in this folder by itself
+  ansible.builtin.copy:
+    content: "{{ flux_files.stdout }}\n"
+    dest: /var/lib/rancher/k3s/server/manifests/flux.yaml
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Wait until Flux runs
+  ansible.builtin.command: k3s kubectl rollout status deployment/{{ item }} --namespace flux-system --timeout=10s
+  loop:
+    - source-controller
+    - kustomize-controller
+  register: flux_running
+  until: flux_running.rc == 0
+  retries: 30
+  delay: 2 # seconds
+  changed_when: false # it only looks

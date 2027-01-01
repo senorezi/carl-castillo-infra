@@ -1,0 +1,10 @@
+
+# Added by ci.yml, only for the test: no key for the prices, so the price fetch asks Massive nothing.
+patches:
+  - target:
+      kind: Deployment
+      name: website
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: MASSIVE_API_KEY, value: "" }

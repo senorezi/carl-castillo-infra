@@ -2,7 +2,7 @@
 
 The code that will build the server behind [carlcastillo.dev](https://carlcastillo.dev) and its projects, using Ansible.
 
-**It doesn't manage the server yet.** So far it has the server's base, Postgres, Caddy, k3s and what the first project needs, Dividend Tracker. All of it is tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
+**It doesn't manage the server yet.** So far it has the server's base, Postgres, Caddy, k3s, Flux and what the first project needs, Dividend Tracker. All of it is tested on GitHub's temporary machines. The server still runs on [the older setup scripts](https://github.com/senorezi/carl-castillo-portfolio/tree/main/server).
 
 ## Folders
 
@@ -13,6 +13,7 @@ The code that will build the server behind [carlcastillo.dev](https://carlcastil
 | `ansible/roles/postgres/` | The database server that the projects share |
 | `ansible/roles/caddy/` | The web server that passes visitors to each site |
 | `ansible/roles/k3s/` | Kubernetes, which runs the projects' containers |
+| `ansible/roles/flux/` | Flux, which deploys the projects' new versions |
 | `ansible/roles/project/` | The steps that prepare the server for a project, the same for each |
 | `ansible/projects/` | One folder per project, with its own values for those steps. So far `dividend_tracker/` |
 | `ansible/tests/` | What the checks run in k3s |
@@ -57,7 +58,18 @@ Each site's file is in its project's folder.
 - **Each project may only use its own account numbers.** Postgres knows who connects by account number, and a project's own files choose the number, so Kubernetes refuses a pod with another project's. A project's namespace lists its numbers. The rule is `ansible/roles/k3s/files/project-accounts.yaml`; it also refuses root, extra rights, and every folder of the server except the one with Postgres's socket.
 - **The version is fixed** in `ansible/roles/k3s/defaults/main.yml`, with the installer's checksum. Updating it is a pull request.
 
-No project runs in it yet.
+## Flux
+
+[Flux](https://fluxcd.io) runs in k3s and deploys the projects. Every minute it looks at the branch `live` of each project's repository, and makes k3s match the files in its `deploy/k8s/` folder.
+
+- **GitHub has no key to the server.** The server fetches its changes, and the repositories are public, so it needs no key either.
+- **To go back to an older version,** revert the commit on `live`.
+- **A version that doesn't work** gets no visitors: the old one keeps running until the next commit fixes it.
+- **Changes made by hand in k3s are undone** within 10 minutes.
+- **A project's files can change only what's inside its own space:** its websites, scheduled jobs, ports and settings files. They can't change the list of its account numbers, or anything of another project or of Flux.
+- **The version is fixed** in `ansible/roles/flux/defaults/main.yml`, with the download's checksum. Only the two parts we use are installed.
+
+To see what it does, on the server: `sudo KUBECONFIG=/etc/rancher/k3s/k3s.yaml flux get all --all-namespaces`
 
 ## Projects
 
@@ -65,7 +77,7 @@ The steps are written once, in `ansible/roles/project/`. Each project has a fold
 
 | File | Holds |
 |---|---|
-| `project.yml` | Its name, account numbers, backup time, and which secrets it needs |
+| `project.yml` | Its name, repository, account numbers, backup time, and which secrets it needs |
 | `database.sql` | Its database, and what each account may do |
 | `NAME.caddy` | Its web address |
 
@@ -118,9 +130,10 @@ On every push, GitHub Actions starts a temporary Ubuntu 26.04 machine and:
 7. runs a website in k3s, and checks that it answers on the server itself but not from outside;
 8. runs Past Discounts' scraper and website in k3s with Postgres and no passwords. The website must be able to read the public database, and must not be able to open the private one, pretend to be the scraper, or change anything;
 9. tries 12 pods that break the rule on account numbers. Each must be refused, for the right reason;
-10. runs Dividend Tracker from its own Kubernetes files, visits it through Caddy, and tries what each of its accounts can do in Postgres. It keeps visiting while a new version is deployed and then a broken one, and every visit must be answered;
-11. changes a secret and runs the playbook again: the website must restart with the new one, and the daily price fetch, started while the website is off, must wait for it and be accepted;
-12. makes a backup of Dividend Tracker's database and restores it.
+10. lets Flux deploy Dividend Tracker from a copy of its branch `live`, visits it through Caddy, and tries what each of its accounts can do in Postgres. It keeps visiting while a new version is pushed, then a broken one, then a rollback, and every visit must be answered;
+11. pushes files that give the project another one's account number, which must be refused;
+12. changes a secret and runs the playbook again: the website must restart with the new one, and the daily price fetch, started while the website is off, must wait for it and be accepted;
+13. makes a backup of Dividend Tracker's database and restores it.
 
 ## Projects on the server
 

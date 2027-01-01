@@ -73,4 +73,6 @@ spec:
       matchExpressions:
         - key: kubernetes.io/metadata.name
           operator: NotIn
-          values: ["kube-system"] # k3s's own programs
+          values: # not k3s's own programs, or Flux. No project can put anything there
+            - kube-system
+            - flux-system

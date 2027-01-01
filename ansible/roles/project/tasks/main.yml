@@ -144,9 +144,22 @@
   changed_when: false # it only looks
 
 # Here and not in a handler: a handler runs once at the end, whichever projects changed.
+# The field manager tells Flux to leave the restart alone. Flux undoes other changes made by hand.
 - name: Restart the website if a secret changed # it keeps the settings it started with
-  ansible.builtin.command: k3s kubectl rollout restart deployment/website --namespace {{ project_settings.name }}
+  ansible.builtin.command: >-
+    k3s kubectl rollout restart deployment/website --namespace {{ project_settings.name }}
+    --field-manager=flux-client-side-apply
   when:
     - "'unchanged' not in project_secret.stdout"
     - project_website.stdout | length > 0
   changed_when: true
+
+# --- Deploying. After the secrets, because the website needs them to start ---
+
+- name: Let Flux deploy the project from its repository # k3s applies what's in this folder by itself
+  ansible.builtin.template:
+    src: flux.yaml.j2
+    dest: /var/lib/rancher/k3s/server/manifests/{{ project_settings.name }}-flux.yaml
+    owner: root
+    group: root
+    mode: "0600"
